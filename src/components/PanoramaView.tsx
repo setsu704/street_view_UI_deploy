@@ -207,7 +207,6 @@ const ImagePanel = ({
   });
 
   const bottomOffsetY = -(IMAGE_HEIGHT + ROW_GAP);
-  // 「元画像のみ」モードの場合は上段も left の元画像を表示
   const topImageUrl = showDetections ? url : originalUrl;
 
   return (
@@ -277,19 +276,32 @@ const labelStyle: React.CSSProperties = {
   minWidth: '140px',
 };
 
-const controlPanelStyle: React.CSSProperties = {
+// ★ 折りたたみ状態に応じて幅・余白を切り替えられるように調整
+const getControlPanelStyle = (isOpen: boolean): React.CSSProperties => ({
   position: 'absolute',
   top: '55px',
   right: '20px',
   zIndex: 100,
-  background: 'rgba(0, 0, 0, 0.82)',
-  padding: '16px',
+  background: 'rgba(0, 0, 0, 0.85)',
+  padding: isOpen ? '14px 16px' : '10px 14px',
   borderRadius: '12px',
   border: '1px solid #444',
   color: '#fff',
-  width: '260px',
+  width: isOpen ? '260px' : 'auto',
   fontFamily: 'sans-serif',
   fontSize: '12px',
+  transition: 'all 0.2s ease',
+});
+
+const toggleButtonStyle: React.CSSProperties = {
+  background: '#2d3748',
+  color: '#fff',
+  border: '1px solid #4a5568',
+  borderRadius: '4px',
+  padding: '3px 8px',
+  cursor: 'pointer',
+  fontSize: '10px',
+  whiteSpace: 'nowrap',
 };
 
 const resetButtonStyle: React.CSSProperties = {
@@ -343,6 +355,8 @@ export function PanoramaView({
   const [displayMode, setDisplayMode] = useState<DisplayMode>('detection_only');
   const [confThreshold, setConfThreshold] = useState(DEFAULT_CONFIDENCE_THRESHOLD);
   const [showDetailsPanel, setShowDetailsPanel] = useState(true);
+  // ★ 右上コントロールパネルの開閉状態（初期状態は折りたたみ）
+  const [showControlsPanel, setShowControlsPanel] = useState(false);
   const [leftTab, setLeftTab] = useState<'current' | 'logs'>('current');
 
   const logContainerRef = useRef<HTMLDivElement>(null);
@@ -365,7 +379,6 @@ export function PanoramaView({
     return idx === -1 ? 0 : idx;
   }, [images, targetCameraPos]);
 
-  // 左矢印（←）：画面左側の画像（前の画像）へ移動
   const moveLeft = () => {
     if (currentImageIdx > 0) {
       const prev = images[currentImageIdx - 1];
@@ -374,7 +387,6 @@ export function PanoramaView({
     }
   };
 
-  // 右矢印（→）：画面右側の画像（次の画像）へ移動
   const moveRight = () => {
     if (currentImageIdx < images.length - 1) {
       const next = images[currentImageIdx + 1];
@@ -463,15 +475,7 @@ export function PanoramaView({
           </span>
           <button
             onClick={() => setShowDetailsPanel(!showDetailsPanel)}
-            style={{
-              background: '#2d3748',
-              color: '#fff',
-              border: '1px solid #4a5568',
-              borderRadius: '4px',
-              padding: '2px 8px',
-              cursor: 'pointer',
-              fontSize: '10px',
-            }}
+            style={toggleButtonStyle}
           >
             {showDetailsPanel ? 'パネルを隠す' : '詳細を表示'}
           </button>
@@ -490,7 +494,7 @@ export function PanoramaView({
         </div>
 
         {detectionData && (
-          <div style={{ marginBottom: '8px', color: '#cbd5e0' }}>
+          <div style={{ marginBottom: showDetailsPanel ? '8px' : 0, color: '#cbd5e0' }}>
             全体: {processedImages}/{totalImages}枚 ｜ 反応: {detectionData.detectedImagesCount}枚 (計 {detectionData.totalBoxesCount}個)
           </div>
         )}
@@ -534,7 +538,6 @@ export function PanoramaView({
             </div>
 
             {leftTab === 'current' ? (
-              /* 現在表示中の画像の各ボックス詳細 */
               <div
                 style={{
                   maxHeight: '220px',
@@ -597,7 +600,6 @@ export function PanoramaView({
                 )}
               </div>
             ) : (
-              /* 全体実行ログ */
               <div
                 ref={logContainerRef}
                 style={{
@@ -628,143 +630,191 @@ export function PanoramaView({
         )}
       </div>
 
-      {/* 右上: 表示コントロール */}
-      <div style={controlPanelStyle}>
-        <div style={{ fontWeight: 'bold', marginBottom: '10px', color: '#00ffcc' }}>Display Controls</div>
-
-        {/* CSVデータセット切り替え用ミニヘッダー */}
+      {/* ★ 右上: 表示コントロール（折りたたみ対応） */}
+      <div style={getControlPanelStyle(showControlsPanel)}>
         <div
           style={{
-            marginBottom: '12px',
-            paddingBottom: '10px',
-            borderBottom: '1px solid #444',
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            gap: '10px',
+            marginBottom: showControlsPanel ? '10px' : 0,
           }}
         >
-          <div style={{ fontSize: '10px', color: '#a0aec0', marginBottom: '6px' }}>
-            CSVデータセット ({selectedCsv})
-          </div>
-          <div
-            style={{
-              display: 'flex',
-              background: '#1a202c',
-              borderRadius: '6px',
-              padding: '2px',
-              border: '1px solid #4a5568',
-              gap: '2px',
-            }}
-          >
-            {CSV_OPTIONS.map((opt) => {
-              const isSelected = selectedCsv === opt.id;
-              return (
-                <button
-                  key={opt.id}
-                  type="button"
-                  onClick={() => onSelectCsv(opt.id)}
-                  style={{
-                    flex: 1,
-                    padding: '4px 0',
-                    fontSize: '11px',
-                    fontWeight: isSelected ? 'bold' : 'normal',
-                    border: 'none',
-                    borderRadius: '4px',
-                    cursor: 'pointer',
-                    background: isSelected ? '#319795' : 'transparent',
-                    color: isSelected ? '#fff' : '#cbd5e0',
-                    transition: 'all 0.15s',
-                  }}
-                >
-                  {opt.label}
-                </button>
-              );
-            })}
+          <span style={{ fontWeight: 'bold', color: '#00ffcc', whiteSpace: 'nowrap' }}>
+            Display Controls
+          </span>
+
+          <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+            {/* 折りたたみ中でもワンクリックで視点リセットできるように配置 */}
+            {!showControlsPanel && (
+              <button
+                type="button"
+                onClick={handleResetView}
+                title="視点をリセット (Reset View)"
+                style={{
+                  background: '#2c5282',
+                  color: '#fff',
+                  border: '1px solid #4299e1',
+                  borderRadius: '4px',
+                  padding: '3px 8px',
+                  cursor: 'pointer',
+                  fontSize: '10px',
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                視点リセット
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() => setShowControlsPanel(!showControlsPanel)}
+              style={toggleButtonStyle}
+            >
+              {showControlsPanel ? '閉じる ▲' : '設定を開く ▼'}
+            </button>
           </div>
         </div>
 
-        {/* 表示モード選択ラジオボタン */}
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', marginBottom: '12px' }}>
-          <label
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: '8px',
-              cursor: 'pointer',
-              color: '#ff6666',
-              fontWeight: 'bold',
-            }}
-          >
-            <input
-              type="radio"
-              name="displayMode"
-              checked={displayMode === 'detection_only'}
-              onChange={() => handleChangeDisplayMode('detection_only')}
-            />
-            検出画像のみ（赤枠あり）
-          </label>
+        {/* 展開時のみ詳細コントロールを表示 */}
+        {showControlsPanel && (
+          <>
+            {/* CSVデータセット切り替え用ミニヘッダー */}
+            <div
+              style={{
+                marginBottom: '12px',
+                paddingBottom: '10px',
+                borderBottom: '1px solid #444',
+              }}
+            >
+              <div style={{ fontSize: '10px', color: '#a0aec0', marginBottom: '6px' }}>
+                CSVデータセット ({selectedCsv})
+              </div>
+              <div
+                style={{
+                  display: 'flex',
+                  background: '#1a202c',
+                  borderRadius: '6px',
+                  padding: '2px',
+                  border: '1px solid #4a5568',
+                  gap: '2px',
+                }}
+              >
+                {CSV_OPTIONS.map((opt) => {
+                  const isSelected = selectedCsv === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => onSelectCsv(opt.id)}
+                      style={{
+                        flex: 1,
+                        padding: '4px 0',
+                        fontSize: '11px',
+                        fontWeight: isSelected ? 'bold' : 'normal',
+                        border: 'none',
+                        borderRadius: '4px',
+                        cursor: 'pointer',
+                        background: isSelected ? '#319795' : 'transparent',
+                        color: isSelected ? '#fff' : '#cbd5e0',
+                        transition: 'all 0.15s',
+                      }}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
 
-          <label
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: '8px',
-              cursor: 'pointer',
-              color: '#63b3ed',
-              fontWeight: 'bold',
-            }}
-          >
-            <input
-              type="radio"
-              name="displayMode"
-              checked={displayMode === 'compare'}
-              onChange={() => handleChangeDisplayMode('compare')}
-            />
-            上下で比較（上:検出 / 下:元画像）
-          </label>
+            {/* 表示モード選択ラジオボタン */}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', marginBottom: '12px' }}>
+              <label
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '8px',
+                  cursor: 'pointer',
+                  color: '#ff6666',
+                  fontWeight: 'bold',
+                }}
+              >
+                <input
+                  type="radio"
+                  name="displayMode"
+                  checked={displayMode === 'detection_only'}
+                  onChange={() => handleChangeDisplayMode('detection_only')}
+                />
+                検出画像のみ（赤枠あり）
+              </label>
 
-          <label
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: '8px',
-              cursor: 'pointer',
-              color: '#e2e8f0',
-            }}
-          >
-            <input
-              type="radio"
-              name="displayMode"
-              checked={displayMode === 'original_only'}
-              onChange={() => handleChangeDisplayMode('original_only')}
-            />
-            元画像のみ（赤枠なし）
-          </label>
-        </div>
+              <label
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '8px',
+                  cursor: 'pointer',
+                  color: '#63b3ed',
+                  fontWeight: 'bold',
+                }}
+              >
+                <input
+                  type="radio"
+                  name="displayMode"
+                  checked={displayMode === 'compare'}
+                  onChange={() => handleChangeDisplayMode('compare')}
+                />
+                上下で比較（上:検出 / 下:元画像）
+              </label>
 
-        {showDetections && (
-          <div>
-            <label style={{ display: 'block', marginBottom: '4px', color: '#ccc' }}>
-              Confidence Threshold: {Math.round(confThreshold * 100)}%
-            </label>
-            <input
-              type="range"
-              min="0.15"
-              max="0.80"
-              step="0.05"
-              value={confThreshold}
-              onChange={(e) => setConfThreshold(parseFloat(e.target.value))}
-              style={{ width: '100%' }}
-            />
-          </div>
+              <label
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '8px',
+                  cursor: 'pointer',
+                  color: '#e2e8f0',
+                }}
+              >
+                <input
+                  type="radio"
+                  name="displayMode"
+                  checked={displayMode === 'original_only'}
+                  onChange={() => handleChangeDisplayMode('original_only')}
+                />
+                元画像のみ（赤枠なし）
+              </label>
+            </div>
+
+            {showDetections && (
+              <div>
+                <label style={{ display: 'block', marginBottom: '4px', color: '#ccc' }}>
+                  Confidence Threshold: {Math.round(confThreshold * 100)}%
+                </label>
+                <input
+                  type="range"
+                  min="0.15"
+                  max="0.80"
+                  step="0.05"
+                  value={confThreshold}
+                  onChange={(e) => setConfThreshold(parseFloat(e.target.value))}
+                  style={{ width: '100%' }}
+                />
+              </div>
+            )}
+
+            <button
+              type="button"
+              onClick={handleResetView}
+              style={resetButtonStyle}
+              onMouseEnter={(e) => (e.currentTarget.style.background = '#3182ce')}
+              onMouseLeave={(e) => (e.currentTarget.style.background = '#2c5282')}
+            >
+              視点をリセット (Reset View)
+            </button>
+          </>
         )}
-
-        <button
-          type="button"
-          onClick={handleResetView}
-          style={resetButtonStyle}
-          onMouseEnter={(e) => (e.currentTarget.style.background = '#3182ce')}
-          onMouseLeave={(e) => (e.currentTarget.style.background = '#2c5282')}
-        >
-          視点をリセット (Reset View)
-        </button>
       </div>
 
       {/* 3D空間キャンバス */}

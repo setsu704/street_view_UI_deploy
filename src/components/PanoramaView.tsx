@@ -562,7 +562,7 @@ export function PanoramaView({
                       <tr style={{ borderBottom: '1px solid #4a5568', color: '#a0aec0', textAlign: 'left' }}>
                         <th style={{ padding: '4px 2px' }}>No</th>
                         <th style={{ padding: '4px 2px' }}>ラベル</th>
-                        <th style={{ padding: '4px 2px' }}>類似度</th>
+                        <th style={{ padding: '4px 2px' }}>信頼度</th>
                         <th style={{ padding: '4px 2px' }}>大きさ(幅×高)</th>
                         <th style={{ padding: '4px 2px' }}>中心位置</th>
                       </tr>

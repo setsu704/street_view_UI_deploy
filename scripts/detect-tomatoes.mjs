@@ -6,10 +6,7 @@ import * as ort from 'onnxruntime-node';
 
 // --- 設定 ---
 const CSV_SOURCES = [
-  { csvPath: 'public/images_a_0_0.csv', imagesDir: 'public/images/left' },
-  { csvPath: 'public/images_a_50.csv', imagesDir: 'public/images/output(a_50)' },
-  { csvPath: 'public/images_a_100.csv', imagesDir: 'public/images/output' },
-  { csvPath: 'public/images_20261119.csv', imagesDir: 'public/images02/2_flower_1_right' },
+  { csvPath: 'public/2_fruit_2_right.csv', imagesDir: 'public/images02/2_fruit_2_right' },
 ];
 const MODEL_PATH = path.resolve('public/models/yolo26x.onnx');
 const OUTPUT_PATH = path.resolve('public/detections.json');
@@ -223,6 +220,19 @@ async function main() {
     logs.push(line);
   };
 
+  // 既存の detections.json がある場合は他CSVの検出結果を保持する
+  let existingDetections = {};
+  if (fs.existsSync(OUTPUT_PATH)) {
+    try {
+      const prevJson = JSON.parse(fs.readFileSync(OUTPUT_PATH, 'utf-8'));
+      if (prevJson && typeof prevJson.detections === 'object') {
+        existingDetections = prevJson.detections;
+      }
+    } catch {
+      // 読み込み失敗時は新規作成として扱う
+    }
+  }
+
   addLog('CSVファイルを読み込み中...');
   const targetMap = new Map(); // filename -> { imagePath, csvNames: Set<string> }
   const csvStats = new Map(); // csvName -> { totalImages: number, detectedImages: number, totalBoxes: number }
@@ -272,7 +282,7 @@ async function main() {
     detectedImagesCount: 0,
     totalBoxesCount: 0,
     logs,
-    detections: {},
+    detections: { ...existingDetections },
   };
 
   saveProgressAtomic(state);
@@ -341,7 +351,7 @@ async function main() {
     addLog(`・${csvName}: ${stat.totalBoxes}個検出 (${stat.detectedImages}/${stat.totalImages}枚で反応)`);
   }
   addLog(
-    `完了！全体 ${targets.length} 枚中 ${state.detectedImagesCount} 枚から計 ${state.totalBoxesCount} 個検出しました。`
+    `完了！対象 ${targets.length} 枚中 ${state.detectedImagesCount} 枚から計 ${state.totalBoxesCount} 個検出しました。`
   );
   saveProgressAtomic(state);
 }

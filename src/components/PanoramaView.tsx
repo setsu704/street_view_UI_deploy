@@ -276,7 +276,7 @@ const labelStyle: React.CSSProperties = {
   minWidth: '140px',
 };
 
-// ★ 折りたたみ状態に応じて幅・余白を切り替えられるように調整
+// 折りたたみ状態に応じて幅・余白を切り替えられるように調整
 const getControlPanelStyle = (isOpen: boolean): React.CSSProperties => ({
   position: 'absolute',
   top: '55px',
@@ -287,7 +287,7 @@ const getControlPanelStyle = (isOpen: boolean): React.CSSProperties => ({
   borderRadius: '12px',
   border: '1px solid #444',
   color: '#fff',
-  width: isOpen ? '260px' : 'auto',
+  width: isOpen ? '300px' : 'auto',
   fontFamily: 'sans-serif',
   fontSize: '12px',
   transition: 'all 0.2s ease',
@@ -355,7 +355,7 @@ export function PanoramaView({
   const [displayMode, setDisplayMode] = useState<DisplayMode>('detection_only');
   const [confThreshold, setConfThreshold] = useState(DEFAULT_CONFIDENCE_THRESHOLD);
   const [showDetailsPanel, setShowDetailsPanel] = useState(true);
-  // ★ 右上コントロールパネルの開閉状態（初期状態は折りたたみ）
+  // 右上コントロールパネルの開閉状態（初期状態は折りたたみ）
   const [showControlsPanel, setShowControlsPanel] = useState(false);
   const [leftTab, setLeftTab] = useState<'current' | 'logs'>('current');
 
@@ -630,7 +630,7 @@ export function PanoramaView({
         )}
       </div>
 
-      {/* ★ 右上: 表示コントロール（折りたたみ対応） */}
+      {/* 右上: 表示コントロール（折りたたみ対応） */}
       <div style={getControlPanelStyle(showControlsPanel)}>
         <div
           style={{
@@ -694,11 +694,12 @@ export function PanoramaView({
               <div
                 style={{
                   display: 'flex',
+                  flexWrap: 'wrap',
                   background: '#1a202c',
                   borderRadius: '6px',
-                  padding: '2px',
+                  padding: '3px',
                   border: '1px solid #4a5568',
-                  gap: '2px',
+                  gap: '3px',
                 }}
               >
                 {CSV_OPTIONS.map((opt) => {
@@ -709,8 +710,8 @@ export function PanoramaView({
                       type="button"
                       onClick={() => onSelectCsv(opt.id)}
                       style={{
-                        flex: 1,
-                        padding: '4px 0',
+                        flex: '1 1 auto',
+                        padding: '4px 8px',
                         fontSize: '11px',
                         fontWeight: isSelected ? 'bold' : 'normal',
                         border: 'none',

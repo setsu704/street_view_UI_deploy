@@ -9,6 +9,7 @@ export const CSV_OPTIONS = [
   { id: 'images_a_50.csv', label: '50', imageDir: '/images/output(a_50)' },
   { id: 'images_a_100.csv', label: '100', imageDir: '/images/output' },
   { id: 'images_20261119.csv', label: '20261119', imageDir: '/images02/2_flower_1_right' },
+  { id: '2_fruit_2_right.csv', label: 'fruit_2', imageDir: '/images02/2_fruit_2_right' },
 ] as const;
 
 // 元画像URLを取得（images_a_*系は left フォルダの .jpg、それ以外は自身の画像を使用）

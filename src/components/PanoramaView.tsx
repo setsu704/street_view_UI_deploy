@@ -1,5 +1,5 @@
 import React, { useMemo, useRef, useState, useEffect, Suspense } from 'react';
-import { Canvas, useThree, useFrame, ThreeEvent } from '@react-three/fiber';
+import { Canvas, useThree, useFrame, type ThreeEvent } from '@react-three/fiber';
 import { Image as DreiImage, OrbitControls, PerspectiveCamera, Grid, Line, Text } from '@react-three/drei';
 import * as THREE from 'three';
 import type { DetectionBox, DetectionsJson, ImageItem } from '../types/panorama';

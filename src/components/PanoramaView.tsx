@@ -1,5 +1,5 @@
 import React, { useMemo, useRef, useState, useEffect, Suspense } from 'react';
-import { Canvas, useThree, useFrame } from '@react-three/fiber';
+import { Canvas, useThree, useFrame, type ThreeEvent } from '@react-three/fiber';
 import { Image as DreiImage, OrbitControls, PerspectiveCamera, Grid, Line, Text } from '@react-three/drei';
 import * as THREE from 'three';
 import type { DetectionBox, DetectionsJson, ImageItem } from '../types/panorama';
@@ -159,6 +159,7 @@ const ImagePanel = ({
   detections = [],
   showDetections = true,
   showOriginalBelow = false,
+  onSelect,
 }: {
   url: string;
   originalUrl: string;
@@ -167,10 +168,22 @@ const ImagePanel = ({
   detections?: DetectionBox[];
   showDetections?: boolean;
   showOriginalBelow?: boolean;
+  onSelect: (index: number) => void;
 }) => {
   const groupRef = useRef<THREE.Group>(null!);
   const topMeshRef = useRef<THREE.Mesh>(null!);
   const bottomMeshRef = useRef<THREE.Mesh>(null!);
+  const [hovered, setHovered] = useState(false);
+
+  // ホバー時にマウスカーソルを指マークに変更
+  useEffect(() => {
+    if (hovered) {
+      document.body.style.cursor = 'pointer';
+    }
+    return () => {
+      document.body.style.cursor = 'auto';
+    };
+  }, [hovered]);
 
   useFrame(({ camera }) => {
     if (!groupRef.current || !topMeshRef.current) return;
@@ -183,7 +196,9 @@ const ImagePanel = ({
     const isFront = distanceX < IMAGE_WIDTH * 0.5;
     groupRef.current.renderOrder = isFront ? 999 : index;
 
-    const targetOpacity = distanceX < IMAGE_WIDTH * 0.6 ? OPACITY_VISIBLE : OPACITY_INVISIBLE;
+    // 選択中またはホバー中の画像は明るく表示
+    const targetOpacity =
+      distanceX < IMAGE_WIDTH * 0.6 || hovered ? OPACITY_VISIBLE : OPACITY_INVISIBLE;
 
     const topMat = topMeshRef.current.material;
     if (topMat && 'opacity' in topMat) {
@@ -206,11 +221,36 @@ const ImagePanel = ({
     }
   });
 
+  // クリック時の処理（ドラッグ操作との誤爆を防ぐため e.delta をチェック）
+  const handleClick = (e: ThreeEvent<MouseEvent>) => {
+    e.stopPropagation();
+    if (e.delta <= 5) {
+      onSelect(index);
+    }
+  };
+
+  const handlePointerOver = (e: ThreeEvent<PointerEvent>) => {
+    e.stopPropagation();
+    setHovered(true);
+  };
+
+  const handlePointerOut = (e: ThreeEvent<PointerEvent>) => {
+    e.stopPropagation();
+    setHovered(false);
+  };
+
   const bottomOffsetY = -(IMAGE_HEIGHT + ROW_GAP);
   const topImageUrl = showDetections ? url : originalUrl;
 
   return (
-    <group ref={groupRef} position={[position[0], position[1], position[2]]} renderOrder={index}>
+    <group
+      ref={groupRef}
+      position={[position[0], position[1], position[2]]}
+      renderOrder={index}
+      onClick={handleClick}
+      onPointerOver={handlePointerOver}
+      onPointerOut={handlePointerOut}
+    >
       <group position={[0, 0, 0]}>
         <DreiImage
           ref={topMeshRef}
@@ -276,7 +316,6 @@ const labelStyle: React.CSSProperties = {
   minWidth: '140px',
 };
 
-// 折りたたみ状態に応じて幅・余白を切り替えられるように調整
 const getControlPanelStyle = (isOpen: boolean): React.CSSProperties => ({
   position: 'absolute',
   top: '55px',
@@ -355,7 +394,6 @@ export function PanoramaView({
   const [displayMode, setDisplayMode] = useState<DisplayMode>('detection_only');
   const [confThreshold, setConfThreshold] = useState(DEFAULT_CONFIDENCE_THRESHOLD);
   const [showDetailsPanel, setShowDetailsPanel] = useState(true);
-  // 右上コントロールパネルの開閉状態（初期状態は折りたたみ）
   const [showControlsPanel, setShowControlsPanel] = useState(false);
   const [leftTab, setLeftTab] = useState<'current' | 'logs'>('current');
 
@@ -379,19 +417,23 @@ export function PanoramaView({
     return idx === -1 ? 0 : idx;
   }, [images, targetCameraPos]);
 
+  // 指定したインデックスの画像へカメラを移動（アップ表示）させる関数
+  const handleSelectImage = (index: number) => {
+    const targetImg = images[index];
+    if (!targetImg) return;
+    setTargetCameraPos([targetImg.position[0], targetImg.position[1]]);
+    setNavTrigger((n) => n + 1);
+  };
+
   const moveLeft = () => {
     if (currentImageIdx > 0) {
-      const prev = images[currentImageIdx - 1];
-      setTargetCameraPos([prev.position[0], prev.position[1]]);
-      setNavTrigger((n) => n + 1);
+      handleSelectImage(currentImageIdx - 1);
     }
   };
 
   const moveRight = () => {
     if (currentImageIdx < images.length - 1) {
-      const next = images[currentImageIdx + 1];
-      setTargetCameraPos([next.position[0], next.position[1]]);
-      setNavTrigger((n) => n + 1);
+      handleSelectImage(currentImageIdx + 1);
     }
   };
 
@@ -646,7 +688,6 @@ export function PanoramaView({
           </span>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-            {/* 折りたたみ中でもワンクリックで視点リセットできるように配置 */}
             {!showControlsPanel && (
               <button
                 type="button"
@@ -873,6 +914,7 @@ export function PanoramaView({
               detections={filteredDetectionsMap[img.filename]}
               showDetections={showDetections}
               showOriginalBelow={showOriginalBelow}
+              onSelect={handleSelectImage}
             />
           ))}
         </Suspense>

@@ -1,5 +1,5 @@
 import React, { useMemo, useRef, useState, useEffect, Suspense } from 'react';
-import { Canvas, useThree, useFrame, type ThreeEvent } from '@react-three/fiber';
+import { Canvas, useThree, useFrame } from '@react-three/fiber';
 import { Image as DreiImage, OrbitControls, PerspectiveCamera, Grid, Line, Text } from '@react-three/drei';
 import * as THREE from 'three';
 import type { DetectionBox, DetectionsJson, ImageItem } from '../types/panorama';
@@ -26,28 +26,59 @@ const DEFAULT_CONFIDENCE_THRESHOLD = 0.25;
 
 type DisplayMode = 'detection_only' | 'compare' | 'original_only';
 
-// カメラのスムーズな追従制御（ユーザー操作時は妨げない）
+// カメラのスムーズな追従制御（現在のズーム・角度を維持したまま平行移動 / リセット時は正面へ戻る）
 const CameraRig = ({
   targetX,
   targetY,
-  targetZ,
+  defaultZ,
   navTrigger,
+  resetTrigger,
 }: {
   targetX: number;
   targetY: number;
-  targetZ: number;
+  defaultZ: number;
   navTrigger: number;
+  resetTrigger: number;
 }) => {
   const { camera, controls } = useThree();
   const isTransitioning = useRef(false);
-  const lastTrigger = useRef(navTrigger);
+  const lastNavTrigger = useRef(navTrigger);
+  const lastResetTrigger = useRef(resetTrigger);
 
+  // 移動先として目指す「注視点(target)」と「カメラ位置(position)」
+  const goalTarget = useRef(new THREE.Vector3(targetX, targetY, 0));
+  const goalCamPos = useRef(new THREE.Vector3(targetX, targetY, defaultZ));
+
+  // ← / → ボタンなどでの移動：現在のズーム距離・カメラ角度（オフセット）を保ったまま移動
   useEffect(() => {
-    if (navTrigger !== lastTrigger.current) {
-      lastTrigger.current = navTrigger;
+    if (navTrigger !== lastNavTrigger.current) {
+      lastNavTrigger.current = navTrigger;
+
+      const orbit = controls as unknown as { target: THREE.Vector3 } | null;
+      const currentTarget = orbit ? orbit.target.clone() : new THREE.Vector3(targetX, targetY, 0);
+
+      // 現在の「注視点から見たカメラの相対位置（ズーム・角度）」を計算
+      const offset = camera.position.clone().sub(currentTarget);
+
+      // 新しい画像のX座標へ移動（Y・Zのパンやズームは維持）
+      const nextTarget = new THREE.Vector3(targetX, currentTarget.y, currentTarget.z);
+      goalTarget.current.copy(nextTarget);
+      goalCamPos.current.copy(nextTarget).add(offset);
+
       isTransitioning.current = true;
     }
-  }, [navTrigger]);
+  }, [navTrigger, targetX, targetY, camera, controls]);
+
+  // 「視点リセット」ボタンや表示モード切り替え時：正面・標準ズームへリセット
+  useEffect(() => {
+    if (resetTrigger !== lastResetTrigger.current) {
+      lastResetTrigger.current = resetTrigger;
+
+      goalTarget.current.set(targetX, targetY, 0);
+      goalCamPos.current.set(targetX, targetY, defaultZ);
+      isTransitioning.current = true;
+    }
+  }, [resetTrigger, targetX, targetY, defaultZ]);
 
   useEffect(() => {
     const orbit = controls as unknown as {
@@ -73,28 +104,21 @@ const CameraRig = ({
     const dampSpeed = Math.min(1, 6 * delta);
     const orbit = controls as unknown as { target: THREE.Vector3; update: () => void } | null;
 
-    const nextX = THREE.MathUtils.lerp(camera.position.x, targetX, dampSpeed);
-    const nextY = THREE.MathUtils.lerp(camera.position.y, targetY, dampSpeed);
-    const nextZ = THREE.MathUtils.lerp(camera.position.z, targetZ, dampSpeed);
-    camera.position.set(nextX, nextY, nextZ);
+    camera.position.lerp(goalCamPos.current, dampSpeed);
 
     if (orbit) {
-      const nextTargetX = THREE.MathUtils.lerp(orbit.target.x, targetX, dampSpeed);
-      const nextTargetY = THREE.MathUtils.lerp(orbit.target.y, targetY, dampSpeed);
-      const nextTargetZ = THREE.MathUtils.lerp(orbit.target.z, 0, dampSpeed);
-      orbit.target.set(nextTargetX, nextTargetY, nextTargetZ);
+      orbit.target.lerp(goalTarget.current, dampSpeed);
       orbit.update();
     }
 
     const dist =
-      Math.abs(camera.position.x - targetX) +
-      Math.abs(camera.position.y - targetY) +
-      Math.abs(camera.position.z - targetZ);
+      camera.position.distanceTo(goalCamPos.current) +
+      (orbit ? orbit.target.distanceTo(goalTarget.current) : 0);
 
     if (dist < 0.01) {
-      camera.position.set(targetX, targetY, targetZ);
+      camera.position.copy(goalCamPos.current);
       if (orbit) {
-        orbit.target.set(targetX, targetY, 0);
+        orbit.target.copy(goalTarget.current);
         orbit.update();
       }
       isTransitioning.current = false;
@@ -159,7 +183,6 @@ const ImagePanel = ({
   detections = [],
   showDetections = true,
   showOriginalBelow = false,
-  onSelect,
 }: {
   url: string;
   originalUrl: string;
@@ -168,22 +191,10 @@ const ImagePanel = ({
   detections?: DetectionBox[];
   showDetections?: boolean;
   showOriginalBelow?: boolean;
-  onSelect: (index: number) => void;
 }) => {
   const groupRef = useRef<THREE.Group>(null!);
   const topMeshRef = useRef<THREE.Mesh>(null!);
   const bottomMeshRef = useRef<THREE.Mesh>(null!);
-  const [hovered, setHovered] = useState(false);
-
-  // ホバー時にマウスカーソルを指マークに変更
-  useEffect(() => {
-    if (hovered) {
-      document.body.style.cursor = 'pointer';
-    }
-    return () => {
-      document.body.style.cursor = 'auto';
-    };
-  }, [hovered]);
 
   useFrame(({ camera }) => {
     if (!groupRef.current || !topMeshRef.current) return;
@@ -196,9 +207,7 @@ const ImagePanel = ({
     const isFront = distanceX < IMAGE_WIDTH * 0.5;
     groupRef.current.renderOrder = isFront ? 999 : index;
 
-    // 選択中またはホバー中の画像は明るく表示
-    const targetOpacity =
-      distanceX < IMAGE_WIDTH * 0.6 || hovered ? OPACITY_VISIBLE : OPACITY_INVISIBLE;
+    const targetOpacity = distanceX < IMAGE_WIDTH * 0.6 ? OPACITY_VISIBLE : OPACITY_INVISIBLE;
 
     const topMat = topMeshRef.current.material;
     if (topMat && 'opacity' in topMat) {
@@ -221,36 +230,11 @@ const ImagePanel = ({
     }
   });
 
-  // クリック時の処理（ドラッグ操作との誤爆を防ぐため e.delta をチェック）
-  const handleClick = (e: ThreeEvent<MouseEvent>) => {
-    e.stopPropagation();
-    if (e.delta <= 5) {
-      onSelect(index);
-    }
-  };
-
-  const handlePointerOver = (e: ThreeEvent<PointerEvent>) => {
-    e.stopPropagation();
-    setHovered(true);
-  };
-
-  const handlePointerOut = (e: ThreeEvent<PointerEvent>) => {
-    e.stopPropagation();
-    setHovered(false);
-  };
-
   const bottomOffsetY = -(IMAGE_HEIGHT + ROW_GAP);
   const topImageUrl = showDetections ? url : originalUrl;
 
   return (
-    <group
-      ref={groupRef}
-      position={[position[0], position[1], position[2]]}
-      renderOrder={index}
-      onClick={handleClick}
-      onPointerOver={handlePointerOver}
-      onPointerOut={handlePointerOut}
-    >
+    <group ref={groupRef} position={[position[0], position[1], position[2]]} renderOrder={index}>
       <group position={[0, 0, 0]}>
         <DreiImage
           ref={topMeshRef}
@@ -316,6 +300,7 @@ const labelStyle: React.CSSProperties = {
   minWidth: '140px',
 };
 
+// 折りたたみ状態に応じて幅・余白を切り替えられるように調整
 const getControlPanelStyle = (isOpen: boolean): React.CSSProperties => ({
   position: 'absolute',
   top: '55px',
@@ -391,9 +376,11 @@ export function PanoramaView({
 
   const [targetCameraPos, setTargetCameraPos] = useState<[number, number]>([initialPos[0], initialPos[1]]);
   const [navTrigger, setNavTrigger] = useState(0);
+  const [resetTrigger, setResetTrigger] = useState(0);
   const [displayMode, setDisplayMode] = useState<DisplayMode>('detection_only');
   const [confThreshold, setConfThreshold] = useState(DEFAULT_CONFIDENCE_THRESHOLD);
   const [showDetailsPanel, setShowDetailsPanel] = useState(true);
+  // 右上コントロールパネルの開閉状態（初期状態は折りたたみ）
   const [showControlsPanel, setShowControlsPanel] = useState(false);
   const [leftTab, setLeftTab] = useState<'current' | 'logs'>('current');
 
@@ -408,7 +395,7 @@ export function PanoramaView({
   useEffect(() => {
     if (images.length > 0) {
       setTargetCameraPos([images[0].position[0], images[0].position[1]]);
-      setNavTrigger((prev) => prev + 1);
+      setResetTrigger((prev) => prev + 1);
     }
   }, [images]);
 
@@ -417,29 +404,25 @@ export function PanoramaView({
     return idx === -1 ? 0 : idx;
   }, [images, targetCameraPos]);
 
-  // 指定したインデックスの画像へカメラを移動（アップ表示）させる関数
-  const handleSelectImage = (index: number) => {
-    const targetImg = images[index];
-    if (!targetImg) return;
-    setTargetCameraPos([targetImg.position[0], targetImg.position[1]]);
-    setNavTrigger((n) => n + 1);
-  };
-
   const moveLeft = () => {
     if (currentImageIdx > 0) {
-      handleSelectImage(currentImageIdx - 1);
+      const prev = images[currentImageIdx - 1];
+      setTargetCameraPos([prev.position[0], prev.position[1]]);
+      setNavTrigger((n) => n + 1);
     }
   };
 
   const moveRight = () => {
     if (currentImageIdx < images.length - 1) {
-      handleSelectImage(currentImageIdx + 1);
+      const next = images[currentImageIdx + 1];
+      setTargetCameraPos([next.position[0], next.position[1]]);
+      setNavTrigger((n) => n + 1);
     }
   };
 
   const handleChangeDisplayMode = (mode: DisplayMode) => {
     setDisplayMode(mode);
-    setNavTrigger((n) => n + 1);
+    setResetTrigger((n) => n + 1);
   };
 
   const handleResetView = () => {
@@ -447,7 +430,7 @@ export function PanoramaView({
     if (currentImg) {
       setTargetCameraPos([currentImg.position[0], currentImg.position[1]]);
     }
-    setNavTrigger((n) => n + 1);
+    setResetTrigger((n) => n + 1);
   };
 
   const filteredDetectionsMap = useMemo(() => {
@@ -688,6 +671,7 @@ export function PanoramaView({
           </span>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+            {/* 折りたたみ中でもワンクリックで視点リセットできるように配置 */}
             {!showControlsPanel && (
               <button
                 type="button"
@@ -884,8 +868,9 @@ export function PanoramaView({
         <CameraRig
           targetX={targetCameraPos[0]}
           targetY={targetCameraPos[1] + verticalCenterOffset}
-          targetZ={targetCameraZ}
+          defaultZ={targetCameraZ}
           navTrigger={navTrigger}
+          resetTrigger={resetTrigger}
         />
 
         <color attach="background" args={['#111']} />
@@ -915,7 +900,6 @@ export function PanoramaView({
               detections={filteredDetectionsMap[img.filename]}
               showDetections={showDetections}
               showOriginalBelow={showOriginalBelow}
-              onSelect={handleSelectImage}
             />
           ))}
         </Suspense>

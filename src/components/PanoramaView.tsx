@@ -876,6 +876,7 @@ export function PanoramaView({
           enableZoom={true}
           enableRotate={true}
           enablePan={true}
+          zoomToCursor={true}
           minDistance={0.5}
           maxDistance={50}
         />

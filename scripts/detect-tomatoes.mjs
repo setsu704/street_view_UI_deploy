@@ -6,7 +6,10 @@ import * as ort from 'onnxruntime-node';
 
 // --- 設定 ---
 const CSV_SOURCES = [
-  { csvPath: 'public/2_fruit_2_right.csv', imagesDir: 'public/images02/2_fruit_2_right' },
+  { csvPath: 'public/undistorted_2_fruit_0_right_20261216.csv', imagesDir: 'public/images04/undistorted_2_fruit_0_right_20261216' },
+  { csvPath: 'public/undistorted_2_fruit_1_right_20261216.csv', imagesDir: 'public/images04/undistorted_2_fruit_1_right_20261216' },
+  { csvPath: 'public/undistorted_2_fruit_2_right_20261119.csv', imagesDir: 'public/images04/undistorted_2_fruit_2_right_20261119' },
+  { csvPath: 'public/undistorted_2_fruit_3_right_20261119.csv', imagesDir: 'public/images04/undistorted_2_fruit_3_right_20261119' }
 ];
 const MODEL_PATH = path.resolve('public/models/yolo26x.onnx');
 const OUTPUT_PATH = path.resolve('public/detections.json');

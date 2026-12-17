@@ -3,7 +3,7 @@ import { Canvas, useThree, useFrame, type ThreeEvent } from '@react-three/fiber'
 import { Image as DreiImage, OrbitControls, PerspectiveCamera, Grid, Line, Text } from '@react-three/drei';
 import * as THREE from 'three';
 import type { DetectionBox, DetectionsJson, ImageItem } from '../types/panorama';
-import { CSV_OPTIONS } from '../App';
+import { CSV_OPTIONS, type IdentificationData, type TomatoRecord } from '../App';
 
 const BUILD_TIME = new Date().toLocaleString('ja-JP', {
   timeZone: 'Asia/Tokyo',
@@ -17,7 +17,7 @@ const BUILD_TIME = new Date().toLocaleString('ja-JP', {
 
 export const IMAGE_WIDTH = 3.2;
 export const IMAGE_HEIGHT = 2.4;
-const ROW_GAP = 0.25; // 上段（検出画像）と下段（元画像）の隙間
+const ROW_GAP = 0.25;
 
 const OPACITY_VISIBLE = 0.95;
 const OPACITY_INVISIBLE = 0.5;
@@ -26,7 +26,161 @@ const DEFAULT_CONFIDENCE_THRESHOLD = 0.25;
 
 type DisplayMode = 'detection_only' | 'compare' | 'original_only';
 
-// カメラのスムーズな追従制御（現在のズーム・角度を維持したまま平行移動 / リセット時は正面へ戻る）
+// 同定モーダルで表示するマッチ結果1件分
+interface MatchedViewItem {
+  record: TomatoRecord;
+  box: DetectionBox | null;
+}
+
+interface MatchedModalState {
+  clickedRecord: TomatoRecord;
+  groupId: number;
+  matches: MatchedViewItem[];
+}
+
+// ピクセル座標 (x, y) が最も近い検出枠を探す（モーダル内の単一枠表示用）
+const findBoxByPixelCoord = (
+  boxes: DetectionBox[] | undefined,
+  pxX: number,
+  pxY: number,
+  natW: number,
+  natH: number
+): DetectionBox | null => {
+  if (!boxes || boxes.length === 0 || natW <= 0 || natH <= 0) return null;
+  const nx = pxX / natW;
+  const ny = pxY / natH;
+
+  // 1. 座標が枠内に入っているものを優先
+  const inside = boxes.filter((b) => nx >= b.x1 && nx <= b.x2 && ny >= b.y1 && ny <= b.y2);
+  if (inside.length > 0) {
+    return inside.reduce((best, cur) => {
+      const areaBest = (best.x2 - best.x1) * (best.y2 - best.y1);
+      const areaCur = (cur.x2 - cur.x1) * (cur.y2 - cur.y1);
+      return areaCur < areaBest ? cur : best;
+    });
+  }
+
+  // 2. 枠内になければ中心が最も近いもの
+  let bestBox: DetectionBox | null = null;
+  let bestDist = Infinity;
+  for (const b of boxes) {
+    const cx = (b.x1 + b.x2) / 2;
+    const cy = (b.y1 + b.y2) / 2;
+    const dist = Math.hypot(cx - nx, cy - ny);
+    if (dist < bestDist) {
+      bestDist = dist;
+      bestBox = b;
+    }
+  }
+  return bestDist <= 0.08 ? bestBox : null;
+};
+
+// 別画像上で「クリックした実と同じ実だけ」を枠で囲んで表示するコンポーネント
+const SingleMatchedImage = ({
+  item,
+  rawDetectionsMap,
+}: {
+  item: MatchedViewItem;
+  rawDetectionsMap: Record<string, DetectionBox[]>;
+}) => {
+  const [natSize, setNatSize] = useState<{ w: number; h: number } | null>(null);
+
+  const matchedBox = useMemo(() => {
+    if (item.box) return item.box;
+    if (!natSize) return null;
+    const boxes =
+      rawDetectionsMap[item.record.filename] || rawDetectionsMap[item.record.imageKey];
+    return findBoxByPixelCoord(boxes, item.record.x, item.record.y, natSize.w, natSize.h);
+  }, [item, natSize, rawDetectionsMap]);
+
+  return (
+    <div
+      style={{
+        background: '#111827',
+        border: '1px solid #374151',
+        borderRadius: '8px',
+        padding: '10px',
+      }}
+    >
+      <div style={{ fontSize: '12px', color: '#93c5fd', marginBottom: '6px', fontFamily: 'monospace' }}>
+        G:{item.record.globalId} ｜ フォルダ: {item.record.folderName || '-'} ｜ {item.record.filename}
+      </div>
+
+      <div style={{ position: 'relative', display: 'inline-block', width: '100%' }}>
+        <img
+          src={item.record.imageUrl}
+          alt={item.record.filename}
+          onLoad={(e) => {
+            setNatSize({
+              w: e.currentTarget.naturalWidth,
+              h: e.currentTarget.naturalHeight,
+            });
+          }}
+          style={{
+            width: '100%',
+            height: 'auto',
+            display: 'block',
+            borderRadius: '4px',
+          }}
+        />
+
+        {/* 一致した1つの実だけ緑枠で囲む */}
+        {matchedBox && (
+          <div
+            style={{
+              position: 'absolute',
+              left: `${matchedBox.x1 * 100}%`,
+              top: `${matchedBox.y1 * 100}%`,
+              width: `${(matchedBox.x2 - matchedBox.x1) * 100}%`,
+              height: `${(matchedBox.y2 - matchedBox.y1) * 100}%`,
+              border: '3px solid #22c55e',
+              boxShadow: '0 0 8px rgba(34,197,94,0.8)',
+              boxSizing: 'border-box',
+              pointerEvents: 'none',
+            }}
+          >
+            <span
+              style={{
+                position: 'absolute',
+                top: '-22px',
+                left: 0,
+                background: '#22c55e',
+                color: '#000',
+                fontSize: '11px',
+                fontWeight: 'bold',
+                padding: '1px 5px',
+                borderRadius: '3px',
+                whiteSpace: 'nowrap',
+              }}
+            >
+              G:{item.record.globalId}
+            </span>
+          </div>
+        )}
+
+        {/* detections.json に枠が見つからなかった場合はCSV座標にマーカー表示 */}
+        {!matchedBox && natSize && (
+          <div
+            style={{
+              position: 'absolute',
+              left: `${(item.record.x / natSize.w) * 100}%`,
+              top: `${(item.record.y / natSize.h) * 100}%`,
+              width: '28px',
+              height: '28px',
+              transform: 'translate(-50%, -50%)',
+              border: '3px solid #22c55e',
+              borderRadius: '50%',
+              boxShadow: '0 0 8px rgba(34,197,94,0.8)',
+              pointerEvents: 'none',
+            }}
+          />
+        )}
+      </div>
+    </div>
+  );
+};
+
+// カメラのスムーズな追従制御
 const CameraRig = ({
   targetX,
   targetY,
@@ -45,35 +199,25 @@ const CameraRig = ({
   const lastNavTrigger = useRef(navTrigger);
   const lastResetTrigger = useRef(resetTrigger);
 
-  // 移動先として目指す「注視点(target)」と「カメラ位置(position)」
   const goalTarget = useRef(new THREE.Vector3(targetX, targetY, 0));
   const goalCamPos = useRef(new THREE.Vector3(targetX, targetY, defaultZ));
 
-  // 画像クリックや ← / → ボタンでの移動：現在のズーム距離・カメラ角度（オフセット）を保ったまま移動
   useEffect(() => {
     if (navTrigger !== lastNavTrigger.current) {
       lastNavTrigger.current = navTrigger;
-
       const orbit = controls as unknown as { target: THREE.Vector3 } | null;
       const currentTarget = orbit ? orbit.target.clone() : new THREE.Vector3(targetX, targetY, 0);
-
-      // 現在の「注視点から見たカメラの相対位置（ズーム・角度）」を計算
       const offset = camera.position.clone().sub(currentTarget);
-
-      // 新しい画像のX座標へ移動（Y・Zのパンやズームは維持）
       const nextTarget = new THREE.Vector3(targetX, currentTarget.y, currentTarget.z);
       goalTarget.current.copy(nextTarget);
       goalCamPos.current.copy(nextTarget).add(offset);
-
       isTransitioning.current = true;
     }
   }, [navTrigger, targetX, targetY, camera, controls]);
 
-  // 「視点リセット」ボタンや表示モード切り替え時：正面・標準ズームへリセット
   useEffect(() => {
     if (resetTrigger !== lastResetTrigger.current) {
       lastResetTrigger.current = resetTrigger;
-
       goalTarget.current.set(targetX, targetY, 0);
       goalCamPos.current.set(targetX, targetY, defaultZ);
       isTransitioning.current = true;
@@ -87,11 +231,9 @@ const CameraRig = ({
     } | null;
 
     if (!orbit || !orbit.addEventListener || !orbit.removeEventListener) return;
-
     const handleUserInteract = () => {
       isTransitioning.current = false;
     };
-
     orbit.addEventListener('start', handleUserInteract);
     return () => {
       orbit.removeEventListener?.('start', handleUserInteract);
@@ -100,21 +242,16 @@ const CameraRig = ({
 
   useFrame((_, delta) => {
     if (!isTransitioning.current) return;
-
     const dampSpeed = Math.min(1, 6 * delta);
     const orbit = controls as unknown as { target: THREE.Vector3; update: () => void } | null;
-
     camera.position.lerp(goalCamPos.current, dampSpeed);
-
     if (orbit) {
       orbit.target.lerp(goalTarget.current, dampSpeed);
       orbit.update();
     }
-
     const dist =
       camera.position.distanceTo(goalCamPos.current) +
       (orbit ? orbit.target.distanceTo(goalTarget.current) : 0);
-
     if (dist < 0.01) {
       camera.position.copy(goalCamPos.current);
       if (orbit) {
@@ -128,8 +265,16 @@ const CameraRig = ({
   return null;
 };
 
-// 検出されたトマトのバウンディングボックス描画
-const TomatoBoundingBoxes = ({ detections }: { detections: DetectionBox[] }) => {
+// 検出されたトマトのバウンディングボックス描画（枠クリックで同定検索）
+const TomatoBoundingBoxes = ({
+  filename,
+  detections,
+  onBoxClick,
+}: {
+  filename: string;
+  detections: DetectionBox[];
+  onBoxClick: (filename: string, box: DetectionBox) => void;
+}) => {
   if (!detections || detections.length === 0) return null;
 
   return (
@@ -139,6 +284,10 @@ const TomatoBoundingBoxes = ({ detections }: { detections: DetectionBox[] }) => 
         const right = (box.x2 - 0.5) * IMAGE_WIDTH;
         const top = (0.5 - box.y1) * IMAGE_HEIGHT;
         const bottom = (0.5 - box.y2) * IMAGE_HEIGHT;
+        const width = right - left;
+        const height = top - bottom;
+        const cx = (left + right) / 2;
+        const cy = (top + bottom) / 2;
 
         const rectPoints: [number, number, number][] = [
           [left, top, 0],
@@ -156,6 +305,27 @@ const TomatoBoundingBoxes = ({ detections }: { detections: DetectionBox[] }) => 
         return (
           <group key={idx}>
             <Line points={rectPoints} color="#ff1a1a" lineWidth={2.5} />
+            {/* 枠内のクリック判定用透明プレーン */}
+            <mesh
+              position={[cx, cy, 0.005]}
+              onClick={(e) => {
+                e.stopPropagation();
+                if (e.delta <= 5) {
+                  onBoxClick(filename, box);
+                }
+              }}
+              onPointerOver={(e) => {
+                e.stopPropagation();
+                document.body.style.cursor = 'pointer';
+              }}
+              onPointerOut={(e) => {
+                e.stopPropagation();
+                document.body.style.cursor = 'auto';
+              }}
+            >
+              <planeGeometry args={[width, height]} />
+              <meshBasicMaterial transparent opacity={0} depthWrite={false} />
+            </mesh>
             <Text
               position={[left, top + 0.06, 0.01]}
               fontSize={0.085}
@@ -174,32 +344,35 @@ const TomatoBoundingBoxes = ({ detections }: { detections: DetectionBox[] }) => 
   );
 };
 
-// 3D空間上の各画像パネル（上段：メイン画像 / 下段：比較用元画像）
+// 3D空間上の各画像パネル
 const ImagePanel = ({
   url,
   originalUrl,
+  filename,
   position,
   index,
   detections = [],
   showDetections = true,
   showOriginalBelow = false,
   onSelect,
+  onBoxClick,
 }: {
   url: string;
   originalUrl: string;
+  filename: string;
   position: [number, number, number];
   index: number;
   detections?: DetectionBox[];
   showDetections?: boolean;
   showOriginalBelow?: boolean;
   onSelect: (index: number) => void;
+  onBoxClick: (filename: string, box: DetectionBox) => void;
 }) => {
   const groupRef = useRef<THREE.Group>(null!);
   const topMeshRef = useRef<THREE.Mesh>(null!);
   const bottomMeshRef = useRef<THREE.Mesh>(null!);
   const [hovered, setHovered] = useState(false);
 
-  // ホバー時にマウスカーソルを指マークに変更
   useEffect(() => {
     if (hovered) {
       document.body.style.cursor = 'pointer';
@@ -211,12 +384,9 @@ const ImagePanel = ({
 
   useFrame(({ camera }) => {
     if (!groupRef.current || !topMeshRef.current) return;
-
     const distanceX = Math.abs(position[0] - camera.position.x);
     const dynamicZ = -Math.pow(distanceX, 2) * CURVE_FACTOR;
-
     groupRef.current.position.set(position[0], position[1], dynamicZ);
-
     const isFront = distanceX < IMAGE_WIDTH * 0.5;
     groupRef.current.renderOrder = isFront ? 999 : index;
 
@@ -244,22 +414,11 @@ const ImagePanel = ({
     }
   });
 
-  // クリック時の処理（ドラッグ操作との誤爆を防ぐため e.delta <= 5 をチェック）
   const handleClick = (e: ThreeEvent<MouseEvent>) => {
     e.stopPropagation();
     if (e.delta <= 5) {
       onSelect(index);
     }
-  };
-
-  const handlePointerOver = (e: ThreeEvent<PointerEvent>) => {
-    e.stopPropagation();
-    setHovered(true);
-  };
-
-  const handlePointerOut = (e: ThreeEvent<PointerEvent>) => {
-    e.stopPropagation();
-    setHovered(false);
   };
 
   const bottomOffsetY = -(IMAGE_HEIGHT + ROW_GAP);
@@ -271,8 +430,14 @@ const ImagePanel = ({
       position={[position[0], position[1], position[2]]}
       renderOrder={index}
       onClick={handleClick}
-      onPointerOver={handlePointerOver}
-      onPointerOut={handlePointerOut}
+      onPointerOver={(e) => {
+        e.stopPropagation();
+        setHovered(true);
+      }}
+      onPointerOut={(e) => {
+        e.stopPropagation();
+        setHovered(false);
+      }}
     >
       <group position={[0, 0, 0]}>
         <DreiImage
@@ -283,7 +448,13 @@ const ImagePanel = ({
           opacity={OPACITY_INVISIBLE}
           side={THREE.DoubleSide}
         />
-        {showDetections && <TomatoBoundingBoxes detections={detections} />}
+        {showDetections && (
+          <TomatoBoundingBoxes
+            filename={filename}
+            detections={detections}
+            onBoxClick={onBoxClick}
+          />
+        )}
       </group>
 
       {showOriginalBelow && (
@@ -339,7 +510,6 @@ const labelStyle: React.CSSProperties = {
   minWidth: '140px',
 };
 
-// 折りたたみ状態に応じて幅・余白を切り替えられるように調整
 const getControlPanelStyle = (isOpen: boolean): React.CSSProperties => ({
   position: 'absolute',
   top: '55px',
@@ -399,6 +569,7 @@ const progressPanelStyle: React.CSSProperties = {
 interface PanoramaViewProps {
   images: ImageItem[];
   detectionData: DetectionsJson | null;
+  identificationData: IdentificationData | null;
   errorText: string;
   selectedCsv: string;
   onSelectCsv: (csv: string) => void;
@@ -407,6 +578,7 @@ interface PanoramaViewProps {
 export function PanoramaView({
   images,
   detectionData,
+  identificationData,
   errorText,
   selectedCsv,
   onSelectCsv,
@@ -419,9 +591,9 @@ export function PanoramaView({
   const [displayMode, setDisplayMode] = useState<DisplayMode>('detection_only');
   const [confThreshold, setConfThreshold] = useState(DEFAULT_CONFIDENCE_THRESHOLD);
   const [showDetailsPanel, setShowDetailsPanel] = useState(true);
-  // 右上コントロールパネルの開閉状態（初期状態は折りたたみ）
   const [showControlsPanel, setShowControlsPanel] = useState(false);
   const [leftTab, setLeftTab] = useState<'current' | 'logs'>('current');
+  const [matchedModal, setMatchedModal] = useState<MatchedModalState | null>(null);
 
   const logContainerRef = useRef<HTMLDivElement>(null);
 
@@ -443,7 +615,6 @@ export function PanoramaView({
     return idx === -1 ? 0 : idx;
   }, [images, targetCameraPos]);
 
-  // 指定したインデックスの画像へ移動（現在のズーム・角度を保ったまま移動）
   const handleSelectImage = (index: number) => {
     const targetImg = images[index];
     if (!targetImg) return;
@@ -451,16 +622,71 @@ export function PanoramaView({
     setNavTrigger((n) => n + 1);
   };
 
-  const moveLeft = () => {
-    if (currentImageIdx > 0) {
-      handleSelectImage(currentImageIdx - 1);
+  // 実の枠をクリックしたときの同定検索処理
+  const handleBoxClick = (filename: string, box: DetectionBox) => {
+    if (!identificationData) {
+      alert('tomatoes.csv / pair.csv が読み込まれていません（public フォルダに配置してください）。');
+      return;
     }
+
+    const candidates = identificationData.tomatoesByFilename[filename] || [];
+    if (candidates.length === 0) {
+      alert(`この画像 (${filename}) の同定データは tomatoes.csv に登録されていません。`);
+      return;
+    }
+
+    // クリックした枠の中心座標をピクセル換算して、tomatoes.csv から最も近いレコードを特定
+    const imgEl = new Image();
+    imgEl.onload = () => {
+      const natW = imgEl.naturalWidth || 1;
+      const natH = imgEl.naturalHeight || 1;
+      const boxCx = ((box.x1 + box.x2) / 2) * natW;
+      const boxCy = ((box.y1 + box.y2) / 2) * natH;
+
+      let closest = candidates[0];
+      let minDist = Infinity;
+      for (const rec of candidates) {
+        const d = Math.hypot(rec.x - boxCx, rec.y - boxCy);
+        if (d < minDist) {
+          minDist = d;
+          closest = rec;
+        }
+      }
+
+      const groupId = identificationData.groupIdByGlobalId[closest.globalId];
+      const memberIds = identificationData.groupMembersByGlobalId[closest.globalId];
+
+      if (groupId === undefined || !memberIds || memberIds.length < 2) {
+        alert(`この実 (G:${closest.globalId}) は pair.csv に同定ペアが存在しません（単独登録）。`);
+        return;
+      }
+
+      // クリックした実自身を除く、別フォルダ（優先）または別画像の同一実を抽出
+      const otherMembers = memberIds
+        .filter((id) => id !== closest.globalId)
+        .map((id) => identificationData.tomatoesByGlobalId[id])
+        .filter((r): r is TomatoRecord => Boolean(r));
+
+      const diffFolderMatches = otherMembers.filter((r) => r.folderName !== closest.folderName);
+      const targetMatches = diffFolderMatches.length > 0 ? diffFolderMatches : otherMembers;
+
+      setMatchedModal({
+        clickedRecord: closest,
+        groupId,
+        matches: targetMatches.map((record) => ({ record, box: null })),
+      });
+    };
+
+    const targetImg = images.find((i) => i.filename === filename);
+    imgEl.src = targetImg ? targetImg.originalUrl || targetImg.url : candidates[0].imageUrl;
+  };
+
+  const moveLeft = () => {
+    if (currentImageIdx > 0) handleSelectImage(currentImageIdx - 1);
   };
 
   const moveRight = () => {
-    if (currentImageIdx < images.length - 1) {
-      handleSelectImage(currentImageIdx + 1);
-    }
+    if (currentImageIdx < images.length - 1) handleSelectImage(currentImageIdx + 1);
   };
 
   const handleChangeDisplayMode = (mode: DisplayMode) => {
@@ -470,20 +696,19 @@ export function PanoramaView({
 
   const handleResetView = () => {
     const currentImg = images[currentImageIdx];
-    if (currentImg) {
-      setTargetCameraPos([currentImg.position[0], currentImg.position[1]]);
-    }
+    if (currentImg) setTargetCameraPos([currentImg.position[0], currentImg.position[1]]);
     setResetTrigger((n) => n + 1);
   };
 
+  const rawDetectionsMap = detectionData?.detections || {};
+
   const filteredDetectionsMap = useMemo(() => {
     const result: Record<string, DetectionBox[]> = {};
-    const detections = detectionData?.detections || {};
-    for (const [filename, boxes] of Object.entries(detections)) {
+    for (const [filename, boxes] of Object.entries(rawDetectionsMap)) {
       result[filename] = boxes.filter((b) => b.score >= confThreshold);
     }
     return result;
-  }, [detectionData, confThreshold]);
+  }, [rawDetectionsMap, confThreshold]);
 
   const currentImage = images[currentImageIdx];
   const currentBoxes = currentImage ? filteredDetectionsMap[currentImage.filename] || [] : [];
@@ -504,7 +729,6 @@ export function PanoramaView({
 
   const showDetections = displayMode !== 'original_only';
   const showOriginalBelow = displayMode === 'compare';
-
   const verticalCenterOffset = showOriginalBelow ? -(IMAGE_HEIGHT + ROW_GAP) / 2 : 0;
   const targetCameraZ = showOriginalBelow ? IMAGE_WIDTH * 2.1 : IMAGE_WIDTH * 1.5;
   const gridY = showOriginalBelow
@@ -535,21 +759,85 @@ export function PanoramaView({
         </p>
       </header>
 
+      {/* 同定結果プレビューモーダル */}
+      {matchedModal && (
+        <div
+          onClick={() => setMatchedModal(null)}
+          style={{
+            position: 'fixed',
+            inset: 0,
+            background: 'rgba(0, 0, 0, 0.8)',
+            zIndex: 1000000,
+            display: 'flex',
+            justifyContent: 'center',
+            alignItems: 'center',
+            padding: '24px',
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              background: '#1f2937',
+              border: '2px solid #22c55e',
+              borderRadius: '12px',
+              padding: '20px',
+              maxWidth: '900px',
+              width: '100%',
+              maxHeight: '85vh',
+              overflowY: 'auto',
+              color: '#fff',
+              fontFamily: 'sans-serif',
+            }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
+              <div>
+                <h3 style={{ margin: 0, color: '#4ade80', fontSize: '16px' }}>
+                  同定グループ #{matchedModal.groupId} の対応画像（{matchedModal.matches.length}件）
+                </h3>
+                <p style={{ margin: '4px 0 0', fontSize: '12px', color: '#cbd5e1' }}>
+                  クリックした実: G:{matchedModal.clickedRecord.globalId} ({matchedModal.clickedRecord.folderName}/{matchedModal.clickedRecord.filename})
+                </p>
+              </div>
+              <button
+                onClick={() => setMatchedModal(null)}
+                style={{
+                  background: '#374151',
+                  color: '#fff',
+                  border: '1px solid #6b7280',
+                  borderRadius: '6px',
+                  padding: '6px 12px',
+                  cursor: 'pointer',
+                  fontWeight: 'bold',
+                }}
+              >
+                閉じる ✕
+              </button>
+            </div>
+
+            <div style={{ display: 'grid', gridTemplateColumns: matchedModal.matches.length > 1 ? '1fr 1fr' : '1fr', gap: '12px' }}>
+              {matchedModal.matches.map((item) => (
+                <SingleMatchedImage
+                  key={item.record.globalId}
+                  item={item}
+                  rawDetectionsMap={rawDetectionsMap}
+                />
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* 左上: 検出データ詳細 ＆ 実行ログパネル */}
       <div style={progressPanelStyle}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
           <span style={{ fontWeight: 'bold', color: isRunning ? '#f6e05e' : '#4fd1c5', fontSize: '12px' }}>
             {isRunning ? `● 検出処理中 (${progressPercent}%)` : `✓ YOLO検出データ (${progressPercent}%)`}
           </span>
-          <button
-            onClick={() => setShowDetailsPanel(!showDetailsPanel)}
-            style={toggleButtonStyle}
-          >
+          <button onClick={() => setShowDetailsPanel(!showDetailsPanel)} style={toggleButtonStyle}>
             {showDetailsPanel ? 'パネルを隠す' : '詳細を表示'}
           </button>
         </div>
 
-        {/* プログレスバー */}
         <div style={{ width: '100%', height: '6px', background: '#2d3748', borderRadius: '3px', overflow: 'hidden', marginBottom: '8px' }}>
           <div
             style={{
@@ -569,7 +857,6 @@ export function PanoramaView({
 
         {showDetailsPanel && (
           <>
-            {/* タブ切り替えボタン */}
             <div style={{ display: 'flex', gap: '6px', marginBottom: '8px' }}>
               <button
                 onClick={() => setLeftTab('current')}
@@ -641,9 +928,13 @@ export function PanoramaView({
                         const heightPct = ((box.y2 - box.y1) * 100).toFixed(1);
                         const centerX = (((box.x1 + box.x2) / 2) * 100).toFixed(0);
                         const centerY = (((box.y1 + box.y2) / 2) * 100).toFixed(0);
-
                         return (
-                          <tr key={idx} style={{ borderBottom: '1px solid #2d3748' }}>
+                          <tr
+                            key={idx}
+                            onClick={() => currentImage && handleBoxClick(currentImage.filename, box)}
+                            style={{ borderBottom: '1px solid #2d3748', cursor: 'pointer' }}
+                            title="クリックすると別フォルダの同一実を表示"
+                          >
                             <td style={{ padding: '5px 2px', color: '#fc8181', fontWeight: 'bold' }}>#{idx + 1}</td>
                             <td style={{ padding: '5px 2px', color: '#fff' }}>
                               {box.label}
@@ -688,9 +979,7 @@ export function PanoramaView({
                     </div>
                   ))
                 ) : (
-                  <div style={{ color: '#a0aec0' }}>
-                    {errorText || 'ログデータがありません'}
-                  </div>
+                  <div style={{ color: '#a0aec0' }}>{errorText || 'ログデータがありません'}</div>
                 )}
               </div>
             )}
@@ -698,7 +987,7 @@ export function PanoramaView({
         )}
       </div>
 
-      {/* 右上: 表示コントロール（折りたたみ対応） */}
+      {/* 右上: 表示コントロール */}
       <div style={getControlPanelStyle(showControlsPanel)}>
         <div
           style={{
@@ -712,9 +1001,7 @@ export function PanoramaView({
           <span style={{ fontWeight: 'bold', color: '#00ffcc', whiteSpace: 'nowrap' }}>
             Display Controls
           </span>
-
           <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-            {/* 折りたたみ中でもワンクリックで視点リセットできるように配置 */}
             {!showControlsPanel && (
               <button
                 type="button"
@@ -734,7 +1021,6 @@ export function PanoramaView({
                 視点リセット
               </button>
             )}
-
             <button
               type="button"
               onClick={() => setShowControlsPanel(!showControlsPanel)}
@@ -745,17 +1031,9 @@ export function PanoramaView({
           </div>
         </div>
 
-        {/* 展開時のみ詳細コントロールを表示 */}
         {showControlsPanel && (
           <>
-            {/* CSVデータセット切り替え用ミニヘッダー */}
-            <div
-              style={{
-                marginBottom: '12px',
-                paddingBottom: '10px',
-                borderBottom: '1px solid #444',
-              }}
-            >
+            <div style={{ marginBottom: '12px', paddingBottom: '10px', borderBottom: '1px solid #444' }}>
               <div style={{ fontSize: '10px', color: '#a0aec0', marginBottom: '6px' }}>
                 CSVデータセット ({selectedCsv})
               </div>
@@ -797,18 +1075,8 @@ export function PanoramaView({
               </div>
             </div>
 
-            {/* 表示モード選択ラジオボタン */}
             <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', marginBottom: '12px' }}>
-              <label
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '8px',
-                  cursor: 'pointer',
-                  color: '#ff6666',
-                  fontWeight: 'bold',
-                }}
-              >
+              <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', color: '#ff6666', fontWeight: 'bold' }}>
                 <input
                   type="radio"
                   name="displayMode"
@@ -817,17 +1085,7 @@ export function PanoramaView({
                 />
                 検出画像のみ（赤枠あり）
               </label>
-
-              <label
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '8px',
-                  cursor: 'pointer',
-                  color: '#63b3ed',
-                  fontWeight: 'bold',
-                }}
-              >
+              <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', color: '#63b3ed', fontWeight: 'bold' }}>
                 <input
                   type="radio"
                   name="displayMode"
@@ -836,16 +1094,7 @@ export function PanoramaView({
                 />
                 上下で比較（上:検出 / 下:元画像）
               </label>
-
-              <label
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '8px',
-                  cursor: 'pointer',
-                  color: '#e2e8f0',
-                }}
-              >
+              <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', color: '#e2e8f0' }}>
                 <input
                   type="radio"
                   name="displayMode"
@@ -939,11 +1188,13 @@ export function PanoramaView({
               index={idx}
               url={img.url}
               originalUrl={img.originalUrl || img.url}
+              filename={img.filename}
               position={img.position}
               detections={filteredDetectionsMap[img.filename]}
               showDetections={showDetections}
               showOriginalBelow={showOriginalBelow}
               onSelect={handleSelectImage}
+              onBoxClick={handleBoxClick}
             />
           ))}
         </Suspense>

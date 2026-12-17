@@ -17,8 +17,8 @@ export const CSV_OPTIONS = [
 // tomatoes.csv 内のフォルダ名 -> public配下のURLパス の対応表
 // ※実際のフォルダ配置に合わせて追加・修正してください
 export const FOLDER_TO_PUBLIC_PATH: Record<string, string> = {
-  undistorted_2_fruit_2_right_20261119: '/image04/undistorted_2_fruit_2_right_20261119',
-  undistorted_2_fruit_0_right_20261216: '/image04/undistorted_2_fruit_0_right_20261216',
+  undistorted_2_fruit_2_right_20261119: '/images04/undistorted_2_fruit_2_right_20261119',
+  undistorted_2_fruit_0_right_20261216: '/images04/undistorted_2_fruit_0_right_20261216',
   '2_fruit_2_right': '/images02/2_fruit_2_right',
   '2_flower_1_right': '/images02/2_flower_1_right',
   left: '/images/left',

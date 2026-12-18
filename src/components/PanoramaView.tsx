@@ -85,6 +85,11 @@ const SingleMatchedImage = ({
 }) => {
   const [natSize, setNatSize] = useState<{ w: number; h: number } | null>(null);
 
+  // 画像が切り替わったら naturalSize をリセットして再計算させる
+  useEffect(() => {
+    setNatSize(null);
+  }, [item.record.imageUrl]);
+
   const matchedBox = useMemo(() => {
     if (item.box) return item.box;
     if (!natSize) return null;
@@ -102,7 +107,15 @@ const SingleMatchedImage = ({
         padding: '10px',
       }}
     >
-      <div style={{ fontSize: '12px', color: '#93c5fd', marginBottom: '6px', fontFamily: 'monospace' }}>
+      <div
+        style={{
+          fontSize: '12px',
+          color: '#93c5fd',
+          marginBottom: '6px',
+          fontFamily: 'monospace',
+          wordBreak: 'break-all',
+        }}
+      >
         G:{item.record.globalId} ｜ フォルダ: {item.record.folderName || '-'} ｜ {item.record.filename}
       </div>
 
@@ -119,6 +132,8 @@ const SingleMatchedImage = ({
           style={{
             width: '100%',
             height: 'auto',
+            maxHeight: '55vh',
+            objectFit: 'contain',
             display: 'block',
             borderRadius: '4px',
           }}
@@ -594,6 +609,7 @@ export function PanoramaView({
   const [showControlsPanel, setShowControlsPanel] = useState(false);
   const [leftTab, setLeftTab] = useState<'current' | 'logs'>('current');
   const [matchedModal, setMatchedModal] = useState<MatchedModalState | null>(null);
+  const [matchedModalIndex, setMatchedModalIndex] = useState(0);
 
   const logContainerRef = useRef<HTMLDivElement>(null);
 
@@ -670,6 +686,7 @@ export function PanoramaView({
       const diffFolderMatches = otherMembers.filter((r) => r.folderName !== closest.folderName);
       const targetMatches = diffFolderMatches.length > 0 ? diffFolderMatches : otherMembers;
 
+      setMatchedModalIndex(0);
       setMatchedModal({
         clickedRecord: closest,
         groupId,
@@ -759,73 +776,135 @@ export function PanoramaView({
         </p>
       </header>
 
-      {/* 同定結果プレビューモーダル */}
-      {matchedModal && (
-        <div
-          onClick={() => setMatchedModal(null)}
-          style={{
-            position: 'fixed',
-            inset: 0,
-            background: 'rgba(0, 0, 0, 0.8)',
-            zIndex: 1000000,
-            display: 'flex',
-            justifyContent: 'center',
-            alignItems: 'center',
-            padding: '24px',
-          }}
-        >
+      {/* 同定結果ポップアップ（スライドショー形式） */}
+      {matchedModal && matchedModal.matches.length > 0 && (() => {
+        const total = matchedModal.matches.length;
+        const safeIndex = matchedModalIndex < total ? matchedModalIndex : 0;
+        const currentMatch = matchedModal.matches[safeIndex];
+
+        const handlePrevMatch = () => {
+          setMatchedModalIndex((prev) => (prev - 1 + total) % total);
+        };
+
+        const handleNextMatch = () => {
+          setMatchedModalIndex((prev) => (prev + 1) % total);
+        };
+
+        return (
           <div
-            onClick={(e) => e.stopPropagation()}
             style={{
-              background: '#1f2937',
-              border: '2px solid #22c55e',
-              borderRadius: '12px',
-              padding: '20px',
-              maxWidth: '900px',
-              width: '100%',
-              maxHeight: '85vh',
-              overflowY: 'auto',
-              color: '#fff',
-              fontFamily: 'sans-serif',
+              position: 'fixed',
+              inset: 0,
+              zIndex: 1000000,
+              display: 'flex',
+              justifyContent: 'center',
+              alignItems: 'center',
+              pointerEvents: 'none',
+              padding: '24px',
             }}
           >
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
-              <div>
-                <h3 style={{ margin: 0, color: '#4ade80', fontSize: '16px' }}>
-                  同定グループ #{matchedModal.groupId} の対応画像（{matchedModal.matches.length}件）
-                </h3>
-                <p style={{ margin: '4px 0 0', fontSize: '12px', color: '#cbd5e1' }}>
-                  クリックした実: G:{matchedModal.clickedRecord.globalId} ({matchedModal.clickedRecord.folderName}/{matchedModal.clickedRecord.filename})
-                </p>
-              </div>
-              <button
-                onClick={() => setMatchedModal(null)}
+            <div
+              style={{
+                pointerEvents: 'auto',
+                background: 'rgba(31, 41, 55, 0.96)',
+                border: '2px solid #22c55e',
+                borderRadius: '12px',
+                padding: '16px',
+                maxWidth: '520px',
+                width: '100%',
+                color: '#fff',
+                fontFamily: 'sans-serif',
+                boxShadow: '0 12px 32px rgba(0, 0, 0, 0.75)',
+              }}
+            >
+              <div
                 style={{
-                  background: '#374151',
-                  color: '#fff',
-                  border: '1px solid #6b7280',
-                  borderRadius: '6px',
-                  padding: '6px 12px',
-                  cursor: 'pointer',
-                  fontWeight: 'bold',
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  marginBottom: '10px',
                 }}
               >
-                閉じる ✕
-              </button>
-            </div>
+                <div>
+                  <h3 style={{ margin: 0, color: '#4ade80', fontSize: '15px' }}>
+                    同定グループ #{matchedModal.groupId}（{safeIndex + 1} / {total}）
+                  </h3>
+                  <p style={{ margin: '3px 0 0', fontSize: '11px', color: '#cbd5e1', wordBreak: 'break-all' }}>
+                    クリックした実: G:{matchedModal.clickedRecord.globalId} ({matchedModal.clickedRecord.folderName}/{matchedModal.clickedRecord.filename})
+                  </p>
+                </div>
+                <button
+                  onClick={() => setMatchedModal(null)}
+                  style={{
+                    background: '#374151',
+                    color: '#fff',
+                    border: '1px solid #6b7280',
+                    borderRadius: '6px',
+                    padding: '5px 10px',
+                    cursor: 'pointer',
+                    fontWeight: 'bold',
+                    fontSize: '12px',
+                    flexShrink: 0,
+                    marginLeft: '8px',
+                  }}
+                >
+                  閉じる ✕
+                </button>
+              </div>
 
-            <div style={{ display: 'grid', gridTemplateColumns: matchedModal.matches.length > 1 ? '1fr 1fr' : '1fr', gap: '12px' }}>
-              {matchedModal.matches.map((item) => (
-                <SingleMatchedImage
-                  key={item.record.globalId}
-                  item={item}
-                  rawDetectionsMap={rawDetectionsMap}
-                />
-              ))}
+              <SingleMatchedImage
+                item={currentMatch}
+                rawDetectionsMap={rawDetectionsMap}
+              />
+
+              {total > 1 && (
+                <div
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    marginTop: '12px',
+                  }}
+                >
+                  <button
+                    onClick={handlePrevMatch}
+                    style={{
+                      background: '#111827',
+                      color: '#fff',
+                      border: '1px solid #4b5563',
+                      borderRadius: '6px',
+                      padding: '6px 14px',
+                      cursor: 'pointer',
+                      fontSize: '13px',
+                      fontWeight: 'bold',
+                    }}
+                  >
+                    ＜ 前へ
+                  </button>
+                  <span style={{ fontSize: '12px', color: '#cbd5e1', fontFamily: 'monospace' }}>
+                    {safeIndex + 1} / {total}
+                  </span>
+                  <button
+                    onClick={handleNextMatch}
+                    style={{
+                      background: '#111827',
+                      color: '#fff',
+                      border: '1px solid #4b5563',
+                      borderRadius: '6px',
+                      padding: '6px 14px',
+                      cursor: 'pointer',
+                      fontSize: '13px',
+                      fontWeight: 'bold',
+                    }}
+                  >
+                    次へ ＞
+                  </button>
+                </div>
+              )}
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* 左上: 検出データ詳細 ＆ 実行ログパネル */}
       <div style={progressPanelStyle}>

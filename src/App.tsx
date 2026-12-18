@@ -6,9 +6,9 @@ import { PanoramaView, IMAGE_WIDTH } from './components/PanoramaView';
 // 選択可能なCSV一覧とそれぞれの画像フォルダ
 export const CSV_OPTIONS = [
   { id: 'images_a_0_0.csv', label: '0_0', imageDir: '/images/left' },
-  { id: 'images_a_50.csv', label: '50', imageDir: '/images/output(a_50)' },
-  { id: 'images_a_100.csv', label: '100', imageDir: '/images/output' },
-  { id: 'images_20261119.csv', label: '20261119', imageDir: '/images02/2_flower_1_right' },
+ // { id: 'images_a_50.csv', label: '50', imageDir: '/images/output(a_50)' },
+ // { id: 'images_a_100.csv', label: '100', imageDir: '/images/output' },
+ // { id: 'images_20261119.csv', label: '20261119', imageDir: '/images02/2_flower_1_right' },
   { id: '2_fruit_2_right.csv', label: 'fruit_2', imageDir: '/images02/2_fruit_2_right' },
   { id: 'undistorted_2_fruit_2_right_20261119.csv', label: 'fruit_1119', imageDir: '/images04/undistorted_2_fruit_2_right_20261119' },
   { id: 'undistorted_2_fruit_0_right_20261216.csv', label: 'fruit_1216', imageDir: '/images04/undistorted_2_fruit_0_right_20261216' },

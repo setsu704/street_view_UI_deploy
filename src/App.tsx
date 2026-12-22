@@ -6,16 +6,12 @@ import { PanoramaView, IMAGE_WIDTH } from './components/PanoramaView';
 // 選択可能なCSV一覧とそれぞれの画像フォルダ
 export const CSV_OPTIONS = [
   { id: 'images_a_0_0.csv', label: '0_0', imageDir: '/images/left' },
- // { id: 'images_a_50.csv', label: '50', imageDir: '/images/output(a_50)' },
- // { id: 'images_a_100.csv', label: '100', imageDir: '/images/output' },
- // { id: 'images_20261119.csv', label: '20261119', imageDir: '/images02/2_flower_1_right' },
   { id: '2_fruit_2_right.csv', label: 'fruit_2', imageDir: '/images02/2_fruit_2_right' },
   { id: 'undistorted_2_fruit_2_right_20261119.csv', label: 'fruit_1119', imageDir: '/images04/undistorted_2_fruit_2_right_20261119' },
   { id: 'undistorted_2_fruit_0_right_20261216.csv', label: 'fruit_1216', imageDir: '/images04/undistorted_2_fruit_0_right_20261216' },
 ] as const;
 
-// tomatoes.csv 内のフォルダ名 -> public配下のURLパス の対応表
-// ※実際のフォルダ配置に合わせて追加・修正してください
+// フォルダ名 -> public配下のURLパス の対応表
 export const FOLDER_TO_PUBLIC_PATH: Record<string, string> = {
   undistorted_2_fruit_2_right_20261119: '/images04/undistorted_2_fruit_2_right_20261119',
   undistorted_2_fruit_0_right_20261216: '/images04/undistorted_2_fruit_0_right_20261216',
@@ -27,23 +23,32 @@ export const FOLDER_TO_PUBLIC_PATH: Record<string, string> = {
 };
 
 export interface TomatoRecord {
-  globalId: number;
-  imageKey: string;   // 例: "undistorted_2_fruit_2_right_20261119/undistorted_xxx.jpg"
-  folderName: string; // 例: "undistorted_2_fruit_2_right_20261119"
-  filename: string;   // 例: "undistorted_xxx.jpg"
+  date: string;           // 例: "20261119"
+  aisle: string;          // 例: "undistorted_2_fruit_2_right"
+  imageKey: string;       // 例: "undistorted_2_fruit_2_right_20261119/undistorted_xxx.jpg"
+  folderName: string;     // 例: "undistorted_2_fruit_2_right_20261119"
+  filename: string;       // 例: "undistorted_xxx.jpg"
+  imageCount: number;
   localId: number;
-  x: number;          // 元画像上のピクセル座標 X
-  y: number;          // 元画像上のピクセル座標 Y
-  imageUrl: string;   // 表示用URL
+  globalId: number;
+  aisleTomatoId: number;
+  seasonId: number;
+  x1: number;             // 元画像上の左上X (px)
+  y1: number;             // 元画像上の左上Y (px)
+  width: number;          // 幅 (px)
+  height: number;         // 高さ (px)
+  cx: number;             // 中心X (px)
+  cy: number;             // 中心Y (px)
+  imageUrl: string;
 }
 
 export interface IdentificationData {
-  tomatoesByGlobalId: Record<number, TomatoRecord>;
-  tomatoesByFilename: Record<string, TomatoRecord[]>;
-  // 各 globalId が属するグループの globalId 一覧
-  groupMembersByGlobalId: Record<number, number[]>;
-  // 各 globalId のグループ番号 (pair.csv の1列目)
-  groupIdByGlobalId: Record<number, number>;
+  recordsByGlobalId: Record<number, TomatoRecord>;
+  recordsByFilename: Record<string, TomatoRecord[]>;
+  recordsByImageKey: Record<string, TomatoRecord[]>;
+  recordsBySeasonId: Record<number, TomatoRecord[]>;
+  allDates: string[];
+  seasonTotalCount: number;
 }
 
 const resolveImageUrl = (folderName: string, filename: string): string => {
@@ -51,11 +56,9 @@ const resolveImageUrl = (folderName: string, filename: string): string => {
   if (mappedDir) {
     return `${mappedDir}/${filename}`;
   }
-  // マッピングにない場合はフォルダ名をそのまま public 直下とみなす
   return folderName ? `/${folderName}/${filename}` : `/${filename}`;
 };
 
-// 元画像URLを取得（images_a_*系は left フォルダの .jpg、それ以外は自身の画像を使用）
 const getOriginalImageUrl = (filename: string, imageDir: string): string => {
   const match = filename.match(/^(left_\d+_\d+)/i);
   if (match && imageDir.startsWith('/images/')) {
@@ -88,7 +91,6 @@ const processImagesForPanorama = (
     }
 
     const cleanFilename = log.filename.trim();
-
     result.push({
       id: i,
       url: `${imageDir}/${cleanFilename}`,
@@ -132,7 +134,7 @@ export default function App() {
     };
   }, [selectedCsv]);
 
-  // 2. detections.json の取得＆実行中のリアルタイム監視（1秒間隔）
+  // 2. detections.json の取得
   useEffect(() => {
     let isMounted = true;
     let timerId: number | undefined;
@@ -165,102 +167,124 @@ export default function App() {
     };
   }, []);
 
-  // 3. tomatoes.csv と pair.csv の読み込み
+  // 3. 4つの同定CSV (by_image, by_aisle, by_day, by_season) の読み込み
   useEffect(() => {
     let isCancelled = false;
 
-    const loadIdentificationCsvs = async () => {
+    const loadFourCsvs = async () => {
       try {
-        const [tomatoesRes, pairRes] = await Promise.all([
-          fetch(`/tomatoes.csv?t=${Date.now()}`),
-          fetch(`/pair.csv?t=${Date.now()}`),
+        const [imgRes, , dayRes, seasonRes] = await Promise.all([
+          fetch(`/by_image.csv?t=${Date.now()}`),
+          fetch(`/by_aisle.csv?t=${Date.now()}`),
+          fetch(`/by_day.csv?t=${Date.now()}`),
+          fetch(`/by_season.csv?t=${Date.now()}`),
         ]);
 
-        if (!tomatoesRes.ok || !pairRes.ok) {
-          return;
-        }
+        if (!imgRes.ok) return;
 
-        const [tomatoesText, pairText] = await Promise.all([
-          tomatoesRes.text(),
-          pairRes.text(),
-        ]);
-
-        const tomatoesParsed = Papa.parse<string[]>(tomatoesText, {
-          header: false,
+        const imgText = await imgRes.text();
+        const imgParsed = Papa.parse<Record<string, string>>(imgText, {
+          header: true,
           skipEmptyLines: true,
         });
 
-        const pairParsed = Papa.parse<string[]>(pairText, {
-          header: false,
-          skipEmptyLines: true,
-        });
+        const recordsByGlobalId: Record<number, TomatoRecord> = {};
+        const recordsByFilename: Record<string, TomatoRecord[]> = {};
+        const recordsByImageKey: Record<string, TomatoRecord[]> = {};
+        const recordsBySeasonId: Record<number, TomatoRecord[]> = {};
+        const dateSet = new Set<string>();
 
-        const tomatoesByGlobalId: Record<number, TomatoRecord> = {};
-        const tomatoesByFilename: Record<string, TomatoRecord[]> = {};
+        for (const row of imgParsed.data) {
+          const globalId = parseInt(row.global_id || '', 10);
+          const seasonId = parseInt(row.season_id || '', 10);
+          const x1 = parseFloat(row.x1 || '0');
+          const y1 = parseFloat(row.y1 || '0');
+          const width = parseFloat(row.width || '0');
+          const height = parseFloat(row.height || '0');
+          const imageKey = (row.image_key || '').trim().replace(/\\/g, '/');
 
-        for (const row of tomatoesParsed.data) {
-          if (row.length < 5) continue;
-          const globalId = parseInt(row[0].trim(), 10);
-          const imageKey = row[1].trim().replace(/\\/g, '/');
-          const localId = parseInt(row[2].trim(), 10);
-          const x = parseFloat(row[3].trim());
-          const y = parseFloat(row[4].trim());
-          if (Number.isNaN(globalId) || Number.isNaN(x) || Number.isNaN(y)) continue;
+          if (Number.isNaN(globalId) || Number.isNaN(seasonId) || !imageKey) continue;
 
           const parts = imageKey.split('/');
           const filename = parts[parts.length - 1];
           const folderName = parts.length > 1 ? parts.slice(0, -1).join('/') : '';
+          const date = (row.date || 'unknown').trim();
 
           const record: TomatoRecord = {
-            globalId,
+            date,
+            aisle: (row.aisle || '').trim(),
             imageKey,
             folderName,
             filename,
-            localId,
-            x,
-            y,
+            imageCount: parseInt(row.image_count || '1', 10) || 1,
+            localId: parseInt(row.local_id || '0', 10) || 0,
+            globalId,
+            aisleTomatoId: parseInt(row.aisle_tomato_id || '0', 10) || 0,
+            seasonId,
+            x1,
+            y1,
+            width,
+            height,
+            cx: x1 + width / 2,
+            cy: y1 + height / 2,
             imageUrl: resolveImageUrl(folderName, filename),
           };
 
-          tomatoesByGlobalId[globalId] = record;
-          if (!tomatoesByFilename[filename]) {
-            tomatoesByFilename[filename] = [];
-          }
-          tomatoesByFilename[filename].push(record);
+          recordsByGlobalId[globalId] = record;
+          (recordsByFilename[filename] ||= []).push(record);
+          (recordsByImageKey[imageKey] ||= []).push(record);
+          (recordsBySeasonId[seasonId] ||= []).push(record);
+          if (date && date !== 'unknown') dateSet.add(date);
         }
 
-        const groupMembersByGlobalId: Record<number, number[]> = {};
-        const groupIdByGlobalId: Record<number, number> = {};
+        // 各シーズンの履歴を日付昇順・ファイル名昇順に並べる
+        for (const sId of Object.keys(recordsBySeasonId)) {
+          recordsBySeasonId[Number(sId)].sort((a, b) => {
+            if (a.date !== b.date) return a.date.localeCompare(b.date);
+            return a.filename.localeCompare(b.filename);
+          });
+        }
 
-        for (const row of pairParsed.data) {
-          if (row.length < 3) continue;
-          const groupId = parseInt(row[0].trim(), 10);
-          const members = row
-            .slice(1)
-            .map((v) => parseInt(v.trim(), 10))
-            .filter((n) => !Number.isNaN(n));
-          if (Number.isNaN(groupId) || members.length < 2) continue;
+        let seasonTotalCount = Object.keys(recordsBySeasonId).length;
+        if (seasonRes.ok) {
+          const sText = await seasonRes.text();
+          const sParsed = Papa.parse<Record<string, string>>(sText, {
+            header: true,
+            skipEmptyLines: true,
+          });
+          if (sParsed.data.length > 0 && sParsed.data[0].season_total_count) {
+            seasonTotalCount = parseInt(sParsed.data[0].season_total_count, 10) || seasonTotalCount;
+          }
+        }
 
-          for (const gId of members) {
-            groupMembersByGlobalId[gId] = members;
-            groupIdByGlobalId[gId] = groupId;
+        if (dayRes.ok) {
+          const dText = await dayRes.text();
+          const dParsed = Papa.parse<Record<string, string>>(dText, {
+            header: true,
+            skipEmptyLines: true,
+          });
+          for (const row of dParsed.data) {
+            const d = (row.date || '').trim();
+            if (d && d !== 'unknown') dateSet.add(d);
           }
         }
 
         if (!isCancelled) {
           setIdentificationData({
-            tomatoesByGlobalId,
-            tomatoesByFilename,
-            groupMembersByGlobalId,
-            groupIdByGlobalId,
+            recordsByGlobalId,
+            recordsByFilename,
+            recordsByImageKey,
+            recordsBySeasonId,
+            allDates: Array.from(dateSet).sort(),
+            seasonTotalCount,
           });
         }
       } catch {
-        // CSVが未配置の場合は同定表示なしで動作を継続
+        // 4つのCSVが未配置の場合は同定表示なしで継続
       }
     };
 
-    loadIdentificationCsvs();
+    loadFourCsvs();
 
     return () => {
       isCancelled = true;

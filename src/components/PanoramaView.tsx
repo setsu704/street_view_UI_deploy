@@ -25,168 +25,557 @@ const CURVE_FACTOR = 0.000015;
 const DEFAULT_CONFIDENCE_THRESHOLD = 0.25;
 
 type DisplayMode = 'detection_only' | 'compare' | 'original_only';
+type ViewerMode = 'single' | 'group';
 
-// 同定モーダルで表示するマッチ結果1件分
-interface MatchedViewItem {
-  record: TomatoRecord;
-  box: DetectionBox | null;
+interface FlipbookState {
+  seasonId: number;
+  history: TomatoRecord[];      // 日付・ファイル名昇順の全履歴
+  uniqueDates: string[];        // このシーズンIDが存在する日付一覧（昇順）
+  initialIndex: number;
 }
 
-interface MatchedModalState {
-  clickedRecord: TomatoRecord;
-  groupId: number;
-  matches: MatchedViewItem[];
-}
-
-// ピクセル座標 (x, y) が最も近い検出枠を探す（モーダル内の単一枠表示用）
-const findBoxByPixelCoord = (
-  boxes: DetectionBox[] | undefined,
-  pxX: number,
-  pxY: number,
-  natW: number,
-  natH: number
-): DetectionBox | null => {
-  if (!boxes || boxes.length === 0 || natW <= 0 || natH <= 0) return null;
-  const nx = pxX / natW;
-  const ny = pxY / natH;
-
-  // 1. 座標が枠内に入っているものを優先
-  const inside = boxes.filter((b) => nx >= b.x1 && nx <= b.x2 && ny >= b.y1 && ny <= b.y2);
-  if (inside.length > 0) {
-    return inside.reduce((best, cur) => {
-      const areaBest = (best.x2 - best.x1) * (best.y2 - best.y1);
-      const areaCur = (cur.x2 - cur.x1) * (cur.y2 - cur.y1);
-      return areaCur < areaBest ? cur : best;
-    });
+const formatDateLabel = (d: string) => {
+  if (/^\d{8}$/.test(d)) {
+    return `${d.slice(0, 4)}/${d.slice(4, 6)}/${d.slice(6, 8)}`;
   }
-
-  // 2. 枠内になければ中心が最も近いもの
-  let bestBox: DetectionBox | null = null;
-  let bestDist = Infinity;
-  for (const b of boxes) {
-    const cx = (b.x1 + b.x2) / 2;
-    const cy = (b.y1 + b.y2) / 2;
-    const dist = Math.hypot(cx - nx, cy - ny);
-    if (dist < bestDist) {
-      bestDist = dist;
-      bestBox = b;
-    }
-  }
-  return bestDist <= 0.08 ? bestBox : null;
+  return d;
 };
 
-// 別画像上で「クリックした実と同じ実だけ」を枠で囲んで表示するコンポーネント
-const SingleMatchedImage = ({
-  item,
-  rawDetectionsMap,
+const toInputDate = (d: string) => {
+  if (/^\d{8}$/.test(d)) {
+    return `${d.slice(0, 4)}-${d.slice(4, 6)}-${d.slice(6, 8)}`;
+  }
+  return '';
+};
+
+const fromInputDate = (d: string) => d.replace(/-/g, '');
+
+// パラパラ漫画ディスプレイ本体（ドラッグ・ズーム・端クリック・全体/個別切替・カレンダー・詳細パネル）
+const TomatoFlipbookModal = ({
+  state,
+  identificationData,
+  onClose,
 }: {
-  item: MatchedViewItem;
-  rawDetectionsMap: Record<string, DetectionBox[]>;
+  state: FlipbookState;
+  identificationData: IdentificationData;
+  onClose: () => void;
 }) => {
+  const [currentIndex, setCurrentIndex] = useState(state.initialIndex);
+  const [viewerMode, setViewerMode] = useState<ViewerMode>('single');
+  const [showDetailPanel, setShowDetailPanel] = useState(false);
+  const [showCalendar, setShowCalendar] = useState(false);
   const [natSize, setNatSize] = useState<{ w: number; h: number } | null>(null);
 
-  // 画像が切り替わったら naturalSize をリセットして再計算させる
-  useEffect(() => {
-    setNatSize(null);
-  }, [item.record.imageUrl]);
+  // Googleマップ風のパン・ズーム状態
+  const [zoom, setZoom] = useState(1);
+  const [pan, setPan] = useState({ x: 0, y: 0 });
+  const dragRef = useRef<{ active: boolean; moved: boolean; startX: number; startY: number; origX: number; origY: number }>({
+    active: false,
+    moved: false,
+    startX: 0,
+    startY: 0,
+    origX: 0,
+    origY: 0,
+  });
+  const viewportRef = useRef<HTMLDivElement>(null);
 
-  const matchedBox = useMemo(() => {
-    if (item.box) return item.box;
-    if (!natSize) return null;
-    const boxes =
-      rawDetectionsMap[item.record.filename] || rawDetectionsMap[item.record.imageKey];
-    return findBoxByPixelCoord(boxes, item.record.x, item.record.y, natSize.w, natSize.h);
-  }, [item, natSize, rawDetectionsMap]);
+  useEffect(() => {
+    setCurrentIndex(state.initialIndex);
+    setViewerMode('single');
+    setZoom(1);
+    setPan({ x: 0, y: 0 });
+    setNatSize(null);
+  }, [state]);
+
+  const currentRecord = state.history[currentIndex] || state.history[0];
+  const currentDate = currentRecord.date;
+  const currentDatePos = state.uniqueDates.indexOf(currentDate);
+  const prevDate = currentDatePos > 0 ? state.uniqueDates[currentDatePos - 1] : null;
+  const nextDate =
+    currentDatePos >= 0 && currentDatePos < state.uniqueDates.length - 1
+      ? state.uniqueDates[currentDatePos + 1]
+      : null;
+
+  // 同じ画像内のすべての実（全体表示で他を青枠にするため）
+  const sameImageRecords = useMemo(() => {
+    return (
+      identificationData.recordsByImageKey[currentRecord.imageKey] ||
+      identificationData.recordsByFilename[currentRecord.filename] || [currentRecord]
+    );
+  }, [identificationData, currentRecord]);
+
+  // 指定した日付で「正面に一番近い」インデックスを探す
+  const findBestIndexForDate = (targetDate: string) => {
+    const indices = state.history
+      .map((rec, idx) => ({ rec, idx }))
+      .filter((x) => x.rec.date === targetDate);
+    if (indices.length === 0) return currentIndex;
+    // 画像中央(0.5付近)に写っているものを正面優先として選ぶ（幅が不明な場合は最初の1枚）
+    return indices[0].idx;
+  };
+
+  const jumpToDate = (targetDate: string) => {
+    const idx = findBestIndexForDate(targetDate);
+    setCurrentIndex(idx);
+    setZoom(1);
+    setPan({ x: 0, y: 0 });
+    setNatSize(null);
+    setShowCalendar(false);
+  };
+
+  const moveFrame = (delta: number) => {
+    const nextIdx = Math.max(0, Math.min(state.history.length - 1, currentIndex + delta));
+    if (nextIdx !== currentIndex) {
+      setCurrentIndex(nextIdx);
+      setZoom(1);
+      setPan({ x: 0, y: 0 });
+      setNatSize(null);
+    }
+  };
+
+  // 個別表示のとき、クリックした実が中央に大きく映るCSS transformを計算
+  const computedImageStyle = useMemo<React.CSSProperties>(() => {
+    if (viewerMode === 'single' && natSize && viewportRef.current) {
+      const vpW = viewportRef.current.clientWidth || 640;
+      const vpH = viewportRef.current.clientHeight || 420;
+      const boxCxPct = currentRecord.cx / natSize.w;
+      const boxCyPct = currentRecord.cy / natSize.h;
+      const boxWRatio = Math.max(0.05, currentRecord.width / natSize.w);
+      const boxHRatio = Math.max(0.05, currentRecord.height / natSize.h);
+      const baseScale = Math.min(0.62 / boxWRatio, 0.62 / boxHRatio, 6.0);
+      const totalScale = Math.max(1.2, baseScale) * zoom;
+
+      const tx = (0.5 - boxCxPct) * vpW * totalScale + pan.x;
+      const ty = (0.5 - boxCyPct) * vpH * totalScale + pan.y;
+
+      return {
+        position: 'relative',
+        width: '100%',
+        height: '100%',
+        transformOrigin: 'center center',
+        transform: `translate(${tx}px, ${ty}px) scale(${totalScale})`,
+        transition: dragRef.current.active ? 'none' : 'transform 0.2s ease-out',
+      };
+    }
+
+    return {
+      position: 'relative',
+      width: '100%',
+      height: '100%',
+      transformOrigin: 'center center',
+      transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
+      transition: dragRef.current.active ? 'none' : 'transform 0.12s ease-out',
+    };
+  }, [viewerMode, natSize, currentRecord, zoom, pan]);
+
+  const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const factor = e.deltaY < 0 ? 1.18 : 1 / 1.18;
+    setZoom((prev) => Math.max(0.5, Math.min(8, prev * factor)));
+  };
+
+  const handleMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
+    dragRef.current = {
+      active: true,
+      moved: false,
+      startX: e.clientX,
+      startY: e.clientY,
+      origX: pan.x,
+      origY: pan.y,
+    };
+  };
+
+  const handleMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (!dragRef.current.active) return;
+    const dx = e.clientX - dragRef.current.startX;
+    const dy = e.clientY - dragRef.current.startY;
+    if (Math.hypot(dx, dy) > 4) {
+      dragRef.current.moved = true;
+    }
+    setPan({ x: dragRef.current.origX + dx, y: dragRef.current.origY + dy });
+  };
+
+  const handleMouseUp = (e: React.MouseEvent<HTMLDivElement>) => {
+    const wasMoved = dragRef.current.moved;
+    dragRef.current.active = false;
+    if (wasMoved || !viewportRef.current) return;
+
+    // 画面端をクリックしたらその方向の撮影画像へ移動
+    const rect = viewportRef.current.getBoundingClientRect();
+    const relX = (e.clientX - rect.left) / rect.width;
+    if (relX < 0.18) {
+      moveFrame(-1);
+    } else if (relX > 0.82) {
+      moveFrame(1);
+    }
+  };
 
   return (
     <div
       style={{
-        background: '#111827',
-        border: '1px solid #374151',
-        borderRadius: '8px',
-        padding: '10px',
+        position: 'fixed',
+        inset: 0,
+        zIndex: 1000000,
+        display: 'flex',
+        justifyContent: 'center',
+        alignItems: 'center',
+        pointerEvents: 'none',
+        padding: '20px',
       }}
     >
-      <div
-        style={{
-          fontSize: '12px',
-          color: '#93c5fd',
-          marginBottom: '6px',
-          fontFamily: 'monospace',
-          wordBreak: 'break-all',
-        }}
-      >
-        G:{item.record.globalId} ｜ フォルダ: {item.record.folderName || '-'} ｜ {item.record.filename}
-      </div>
-
-      <div style={{ position: 'relative', display: 'inline-block', width: '100%' }}>
-        <img
-          src={item.record.imageUrl}
-          alt={item.record.filename}
-          onLoad={(e) => {
-            setNatSize({
-              w: e.currentTarget.naturalWidth,
-              h: e.currentTarget.naturalHeight,
-            });
-          }}
+      <div style={{ display: 'flex', gap: '12px', alignItems: 'stretch', pointerEvents: 'auto' }}>
+        {/* メインのパラパラ漫画ディスプレイ */}
+        <div
           style={{
-            width: '100%',
-            height: 'auto',
-            maxHeight: '55vh',
-            objectFit: 'contain',
-            display: 'block',
-            borderRadius: '4px',
+            width: '720px',
+            maxWidth: '90vw',
+            background: 'rgba(17, 24, 39, 0.96)',
+            border: '2px solid #22c55e',
+            borderRadius: '12px',
+            color: '#fff',
+            fontFamily: 'sans-serif',
+            boxShadow: '0 16px 40px rgba(0, 0, 0, 0.8)',
+            display: 'flex',
+            flexDirection: 'column',
+            overflow: 'hidden',
           }}
-        />
-
-        {/* 一致した1つの実だけ緑枠で囲む */}
-        {matchedBox && (
+        >
+          {/* ヘッダー部分 */}
           <div
             style={{
-              position: 'absolute',
-              left: `${matchedBox.x1 * 100}%`,
-              top: `${matchedBox.y1 * 100}%`,
-              width: `${(matchedBox.x2 - matchedBox.x1) * 100}%`,
-              height: `${(matchedBox.y2 - matchedBox.y1) * 100}%`,
-              border: '3px solid #22c55e',
-              boxShadow: '0 0 8px rgba(34,197,94,0.8)',
-              boxSizing: 'border-box',
-              pointerEvents: 'none',
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              gap: '8px',
+              padding: '10px 14px',
+              background: '#0f172a',
+              borderBottom: '1px solid #334155',
+              position: 'relative',
             }}
           >
-            <span
-              style={{
-                position: 'absolute',
-                top: '-22px',
-                left: 0,
-                background: '#22c55e',
-                color: '#000',
-                fontSize: '11px',
-                fontWeight: 'bold',
-                padding: '1px 5px',
-                borderRadius: '3px',
-                whiteSpace: 'nowrap',
-              }}
-            >
-              G:{item.record.globalId}
-            </span>
-          </div>
-        )}
+            {/* 左：シーズン番号と日時 */}
+            <div style={{ fontSize: '13px', fontWeight: 'bold', color: '#4ade80' }}>
+              {viewerMode === 'single' ? (
+                <>
+                  シーズン番号: S:{currentRecord.seasonId} ｜ 日時: {formatDateLabel(currentRecord.date)}
+                </>
+              ) : (
+                <>
+                  全体表示（房） ｜ S:{currentRecord.seasonId} ｜ {formatDateLabel(currentRecord.date)}
+                </>
+              )}
+            </div>
 
-        {/* detections.json に枠が見つからなかった場合はCSV座標にマーカー表示 */}
-        {!matchedBox && natSize && (
+            {/* 中央：「全体を見る」「個別に見る」ボタン */}
+            <div style={{ display: 'flex', gap: '6px' }}>
+              <button
+                onClick={() => {
+                  setViewerMode('single');
+                  setZoom(1);
+                  setPan({ x: 0, y: 0 });
+                }}
+                style={{
+                  background: viewerMode === 'single' ? '#16a34a' : '#334155',
+                  color: '#fff',
+                  border: '1px solid #4ade80',
+                  borderRadius: '6px',
+                  padding: '4px 10px',
+                  fontSize: '12px',
+                  fontWeight: 'bold',
+                  cursor: 'pointer',
+                }}
+              >
+                個別に見る
+              </button>
+              <button
+                onClick={() => {
+                  setViewerMode('group');
+                  setZoom(1);
+                  setPan({ x: 0, y: 0 });
+                }}
+                style={{
+                  background: viewerMode === 'group' ? '#2563eb' : '#334155',
+                  color: '#fff',
+                  border: '1px solid #60a5fa',
+                  borderRadius: '6px',
+                  padding: '4px 10px',
+                  fontSize: '12px',
+                  fontWeight: 'bold',
+                  cursor: 'pointer',
+                }}
+              >
+                全体を見る
+              </button>
+            </div>
+
+            {/* 右：カレンダー ＆ 閉じるボタン */}
+            <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+              <button
+                onClick={() => setShowCalendar((v) => !v)}
+                style={{
+                  background: '#1e293b',
+                  color: '#fff',
+                  border: '1px solid #64748b',
+                  borderRadius: '6px',
+                  padding: '4px 10px',
+                  fontSize: '12px',
+                  cursor: 'pointer',
+                }}
+                title="日付を選択"
+              >
+                📅 カレンダー
+              </button>
+              <button
+                onClick={onClose}
+                style={{
+                  background: '#374151',
+                  color: '#fff',
+                  border: '1px solid #6b7280',
+                  borderRadius: '6px',
+                  padding: '4px 10px',
+                  fontSize: '12px',
+                  fontWeight: 'bold',
+                  cursor: 'pointer',
+                }}
+              >
+                ✕
+              </button>
+            </div>
+
+            {/* カレンダーポップオーバー */}
+            {showCalendar && (
+              <div
+                style={{
+                  position: 'absolute',
+                  top: '100%',
+                  right: '14px',
+                  marginTop: '6px',
+                  background: '#1e293b',
+                  border: '1px solid #475569',
+                  borderRadius: '8px',
+                  padding: '10px',
+                  zIndex: 50,
+                  boxShadow: '0 8px 24px rgba(0,0,0,0.6)',
+                  width: '210px',
+                }}
+              >
+                <div style={{ fontSize: '11px', color: '#cbd5e1', marginBottom: '6px' }}>
+                  日付を選択して移動:
+                </div>
+                <input
+                  type="date"
+                  value={toInputDate(currentDate)}
+                  onChange={(e) => {
+                    const picked = fromInputDate(e.target.value);
+                    if (state.uniqueDates.includes(picked)) {
+                      jumpToDate(picked);
+                    }
+                  }}
+                  style={{
+                    width: '100%',
+                    marginBottom: '8px',
+                    padding: '4px',
+                    borderRadius: '4px',
+                    border: '1px solid #64748b',
+                    background: '#0f172a',
+                    color: '#fff',
+                  }}
+                />
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px', maxHeight: '120px', overflowY: 'auto' }}>
+                  {state.uniqueDates.map((d) => (
+                    <button
+                      key={d}
+                      onClick={() => jumpToDate(d)}
+                      style={{
+                        padding: '3px 6px',
+                        fontSize: '11px',
+                        borderRadius: '4px',
+                        border: 'none',
+                        cursor: 'pointer',
+                        background: d === currentDate ? '#22c55e' : '#334155',
+                        color: d === currentDate ? '#000' : '#fff',
+                        fontWeight: d === currentDate ? 'bold' : 'normal',
+                      }}
+                    >
+                      {formatDateLabel(d)}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* 画像表示エリア（ドラッグ・ホイールズーム・端クリック移動） */}
+          <div
+            ref={viewportRef}
+            onWheel={handleWheel}
+            onMouseDown={handleMouseDown}
+            onMouseMove={handleMouseMove}
+            onMouseUp={handleMouseUp}
+            onMouseLeave={() => {
+              dragRef.current.active = false;
+            }}
+            style={{
+              position: 'relative',
+              width: '100%',
+              height: '420px',
+              background: '#000',
+              overflow: 'hidden',
+              cursor: dragRef.current.active ? 'grabbing' : 'grab',
+              userSelect: 'none',
+            }}
+          >
+            <div style={computedImageStyle}>
+              <img
+                src={currentRecord.imageUrl}
+                alt={currentRecord.filename}
+                draggable={false}
+                onLoad={(e) => {
+                  setNatSize({
+                    w: e.currentTarget.naturalWidth,
+                    h: e.currentTarget.naturalHeight,
+                  });
+                }}
+                style={{
+                  width: '100%',
+                  height: '100%',
+                  objectFit: 'contain',
+                  display: 'block',
+                  pointerEvents: 'none',
+                }}
+              />
+
+              {/* 全体モードのとき: クリックした実を赤、他の実を青で囲む */}
+              {viewerMode === 'group' && natSize && (
+                <>
+                  {sameImageRecords.map((rec) => {
+                    const isTarget = rec.seasonId === currentRecord.seasonId;
+                    const color = isTarget ? '#ef4444' : '#3b82f6';
+                    return (
+                      <div
+                        key={rec.globalId}
+                        style={{
+                          position: 'absolute',
+                          left: `${(rec.x1 / natSize.w) * 100}%`,
+                          top: `${(rec.y1 / natSize.h) * 100}%`,
+                          width: `${(rec.width / natSize.w) * 100}%`,
+                          height: `${(rec.height / natSize.h) * 100}%`,
+                          border: `3px solid ${color}`,
+                          boxSizing: 'border-box',
+                          pointerEvents: 'none',
+                        }}
+                      />
+                    );
+                  })}
+                </>
+              )}
+            </div>
+
+            {/* 端クリック移動の薄いガイド */}
+            {currentIndex > 0 && (
+              <div
+                style={{
+                  position: 'absolute',
+                  left: 8,
+                  top: '50%',
+                  transform: 'translateY(-50%)',
+                  color: 'rgba(255,255,255,0.6)',
+                  fontSize: '20px',
+                  pointerEvents: 'none',
+                }}
+              >
+                ‹
+              </div>
+            )}
+            {currentIndex < state.history.length - 1 && (
+              <div
+                style={{
+                  position: 'absolute',
+                  right: 8,
+                  top: '50%',
+                  transform: 'translateY(-50%)',
+                  color: 'rgba(255,255,255,0.6)',
+                  fontSize: '20px',
+                  pointerEvents: 'none',
+                }}
+              >
+                ›
+              </div>
+            )}
+          </div>
+
+          {/* フッター：前の日 / 詳細 / 次の日 */}
           <div
             style={{
-              position: 'absolute',
-              left: `${(item.record.x / natSize.w) * 100}%`,
-              top: `${(item.record.y / natSize.h) * 100}%`,
-              width: '28px',
-              height: '28px',
-              transform: 'translate(-50%, -50%)',
-              border: '3px solid #22c55e',
-              borderRadius: '50%',
-              boxShadow: '0 0 8px rgba(34,197,94,0.8)',
-              pointerEvents: 'none',
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              padding: '10px 14px',
+              background: '#0f172a',
+              borderTop: '1px solid #334155',
+            }}
+          >
+            <button
+              disabled={!prevDate}
+              onClick={() => prevDate && jumpToDate(prevDate)}
+              style={{
+                background: prevDate ? '#1e293b' : '#111827',
+                color: prevDate ? '#fff' : '#475569',
+                border: '1px solid #475569',
+                borderRadius: '6px',
+                padding: '6px 12px',
+                cursor: prevDate ? 'pointer' : 'not-allowed',
+                fontSize: '12px',
+                fontWeight: 'bold',
+              }}
+            >
+              ＜ 前の日{prevDate ? `（${formatDateLabel(prevDate)}）` : ''}
+            </button>
+
+            <button
+              onClick={() => setShowDetailPanel((v) => !v)}
+              style={{
+                background: showDetailPanel ? '#0d9488' : '#334155',
+                color: '#fff',
+                border: '1px solid #2dd4bf',
+                borderRadius: '6px',
+                padding: '6px 18px',
+                cursor: 'pointer',
+                fontSize: '12px',
+                fontWeight: 'bold',
+              }}
+            >
+              詳細
+            </button>
+
+            <button
+              disabled={!nextDate}
+              onClick={() => nextDate && jumpToDate(nextDate)}
+              style={{
+                background: nextDate ? '#1e293b' : '#111827',
+                color: nextDate ? '#fff' : '#475569',
+                border: '1px solid #475569',
+                borderRadius: '6px',
+                padding: '6px 12px',
+                cursor: nextDate ? 'pointer' : 'not-allowed',
+                fontSize: '12px',
+                fontWeight: 'bold',
+              }}
+            >
+              次の日{nextDate ? `（${formatDateLabel(nextDate)}）` : ''} ＞
+            </button>
+          </div>
+        </div>
+
+        {/* 右隣に表示される詳細パネル（無地） */}
+        {showDetailPanel && (
+          <div
+            style={{
+              width: '260px',
+              background: '#f8fafc',
+              border: '2px solid #94a3b8',
+              borderRadius: '12px',
+              boxShadow: '0 16px 40px rgba(0, 0, 0, 0.5)',
             }}
           />
         )}
@@ -280,7 +669,7 @@ const CameraRig = ({
   return null;
 };
 
-// 検出されたトマトのバウンディングボックス描画（枠クリックで同定検索）
+// 検出されたトマトのバウンディングボックス描画
 const TomatoBoundingBoxes = ({
   filename,
   detections,
@@ -320,7 +709,6 @@ const TomatoBoundingBoxes = ({
         return (
           <group key={idx}>
             <Line points={rectPoints} color="#ff1a1a" lineWidth={2.5} />
-            {/* 枠内のクリック判定用透明プレーン */}
             <mesh
               position={[cx, cy, 0.005]}
               onClick={(e) => {
@@ -608,8 +996,7 @@ export function PanoramaView({
   const [showDetailsPanel, setShowDetailsPanel] = useState(true);
   const [showControlsPanel, setShowControlsPanel] = useState(false);
   const [leftTab, setLeftTab] = useState<'current' | 'logs'>('current');
-  const [matchedModal, setMatchedModal] = useState<MatchedModalState | null>(null);
-  const [matchedModalIndex, setMatchedModalIndex] = useState(0);
+  const [flipbook, setFlipbook] = useState<FlipbookState | null>(null);
 
   const logContainerRef = useRef<HTMLDivElement>(null);
 
@@ -638,20 +1025,19 @@ export function PanoramaView({
     setNavTrigger((n) => n + 1);
   };
 
-  // 実の枠をクリックしたときの同定検索処理
+  // 実の枠をクリックしたとき: by_image.csv から season_id の全履歴を取得し最古のものを開く
   const handleBoxClick = (filename: string, box: DetectionBox) => {
     if (!identificationData) {
-      alert('tomatoes.csv / pair.csv が読み込まれていません（public フォルダに配置してください）。');
+      alert('by_image.csv などの同定CSVが読み込まれていません（public フォルダに配置してください）。');
       return;
     }
 
-    const candidates = identificationData.tomatoesByFilename[filename] || [];
+    const candidates = identificationData.recordsByFilename[filename] || [];
     if (candidates.length === 0) {
-      alert(`この画像 (${filename}) の同定データは tomatoes.csv に登録されていません。`);
+      alert(`この画像 (${filename}) の同定データは by_image.csv に登録されていません。`);
       return;
     }
 
-    // クリックした枠の中心座標をピクセル換算して、tomatoes.csv から最も近いレコードを特定
     const imgEl = new Image();
     imgEl.onload = () => {
       const natW = imgEl.naturalWidth || 1;
@@ -662,35 +1048,22 @@ export function PanoramaView({
       let closest = candidates[0];
       let minDist = Infinity;
       for (const rec of candidates) {
-        const d = Math.hypot(rec.x - boxCx, rec.y - boxCy);
+        const d = Math.hypot(rec.cx - boxCx, rec.cy - boxCy);
         if (d < minDist) {
           minDist = d;
           closest = rec;
         }
       }
 
-      const groupId = identificationData.groupIdByGlobalId[closest.globalId];
-      const memberIds = identificationData.groupMembersByGlobalId[closest.globalId];
+      const history = identificationData.recordsBySeasonId[closest.seasonId] || [closest];
+      const uniqueDates = Array.from(new Set(history.map((r) => r.date))).sort();
 
-      if (groupId === undefined || !memberIds || memberIds.length < 2) {
-        alert(`この実 (G:${closest.globalId}) は pair.csv に同定ペアが存在しません（単独登録）。`);
-        return;
-      }
-
-      // クリックした実自身を除く、別フォルダ（優先）または別画像の同一実を抽出
-      const otherMembers = memberIds
-        .filter((id) => id !== closest.globalId)
-        .map((id) => identificationData.tomatoesByGlobalId[id])
-        .filter((r): r is TomatoRecord => Boolean(r));
-
-      const diffFolderMatches = otherMembers.filter((r) => r.folderName !== closest.folderName);
-      const targetMatches = diffFolderMatches.length > 0 ? diffFolderMatches : otherMembers;
-
-      setMatchedModalIndex(0);
-      setMatchedModal({
-        clickedRecord: closest,
-        groupId,
-        matches: targetMatches.map((record) => ({ record, box: null })),
+      // 最も古い日時のもの（先頭）を初期表示にする
+      setFlipbook({
+        seasonId: closest.seasonId,
+        history,
+        uniqueDates,
+        initialIndex: 0,
       });
     };
 
@@ -776,135 +1149,14 @@ export function PanoramaView({
         </p>
       </header>
 
-      {/* 同定結果ポップアップ（スライドショー形式） */}
-      {matchedModal && matchedModal.matches.length > 0 && (() => {
-        const total = matchedModal.matches.length;
-        const safeIndex = matchedModalIndex < total ? matchedModalIndex : 0;
-        const currentMatch = matchedModal.matches[safeIndex];
-
-        const handlePrevMatch = () => {
-          setMatchedModalIndex((prev) => (prev - 1 + total) % total);
-        };
-
-        const handleNextMatch = () => {
-          setMatchedModalIndex((prev) => (prev + 1) % total);
-        };
-
-        return (
-          <div
-            style={{
-              position: 'fixed',
-              inset: 0,
-              zIndex: 1000000,
-              display: 'flex',
-              justifyContent: 'center',
-              alignItems: 'center',
-              pointerEvents: 'none',
-              padding: '24px',
-            }}
-          >
-            <div
-              style={{
-                pointerEvents: 'auto',
-                background: 'rgba(31, 41, 55, 0.96)',
-                border: '2px solid #22c55e',
-                borderRadius: '12px',
-                padding: '16px',
-                maxWidth: '520px',
-                width: '100%',
-                color: '#fff',
-                fontFamily: 'sans-serif',
-                boxShadow: '0 12px 32px rgba(0, 0, 0, 0.75)',
-              }}
-            >
-              <div
-                style={{
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  alignItems: 'center',
-                  marginBottom: '10px',
-                }}
-              >
-                <div>
-                  <h3 style={{ margin: 0, color: '#4ade80', fontSize: '15px' }}>
-                    同定グループ #{matchedModal.groupId}（{safeIndex + 1} / {total}）
-                  </h3>
-                  <p style={{ margin: '3px 0 0', fontSize: '11px', color: '#cbd5e1', wordBreak: 'break-all' }}>
-                    クリックした実: G:{matchedModal.clickedRecord.globalId} ({matchedModal.clickedRecord.folderName}/{matchedModal.clickedRecord.filename})
-                  </p>
-                </div>
-                <button
-                  onClick={() => setMatchedModal(null)}
-                  style={{
-                    background: '#374151',
-                    color: '#fff',
-                    border: '1px solid #6b7280',
-                    borderRadius: '6px',
-                    padding: '5px 10px',
-                    cursor: 'pointer',
-                    fontWeight: 'bold',
-                    fontSize: '12px',
-                    flexShrink: 0,
-                    marginLeft: '8px',
-                  }}
-                >
-                  閉じる ✕
-                </button>
-              </div>
-
-              <SingleMatchedImage
-                item={currentMatch}
-                rawDetectionsMap={rawDetectionsMap}
-              />
-
-              {total > 1 && (
-                <div
-                  style={{
-                    display: 'flex',
-                    justifyContent: 'space-between',
-                    alignItems: 'center',
-                    marginTop: '12px',
-                  }}
-                >
-                  <button
-                    onClick={handlePrevMatch}
-                    style={{
-                      background: '#111827',
-                      color: '#fff',
-                      border: '1px solid #4b5563',
-                      borderRadius: '6px',
-                      padding: '6px 14px',
-                      cursor: 'pointer',
-                      fontSize: '13px',
-                      fontWeight: 'bold',
-                    }}
-                  >
-                    ＜ 前へ
-                  </button>
-                  <span style={{ fontSize: '12px', color: '#cbd5e1', fontFamily: 'monospace' }}>
-                    {safeIndex + 1} / {total}
-                  </span>
-                  <button
-                    onClick={handleNextMatch}
-                    style={{
-                      background: '#111827',
-                      color: '#fff',
-                      border: '1px solid #4b5563',
-                      borderRadius: '6px',
-                      padding: '6px 14px',
-                      cursor: 'pointer',
-                      fontSize: '13px',
-                      fontWeight: 'bold',
-                    }}
-                  >
-                    次へ ＞
-                  </button>
-                </div>
-              )}
-            </div>
-          </div>
-        );
-      })()}
+      {/* パラパラ漫画ディスプレイ */}
+      {flipbook && identificationData && (
+        <TomatoFlipbookModal
+          state={flipbook}
+          identificationData={identificationData}
+          onClose={() => setFlipbook(null)}
+        />
+      )}
 
       {/* 左上: 検出データ詳細 ＆ 実行ログパネル */}
       <div style={progressPanelStyle}>
@@ -1012,7 +1264,7 @@ export function PanoramaView({
                             key={idx}
                             onClick={() => currentImage && handleBoxClick(currentImage.filename, box)}
                             style={{ borderBottom: '1px solid #2d3748', cursor: 'pointer' }}
-                            title="クリックすると別フォルダの同一実を表示"
+                            title="クリックすると過去画像をパラパラ表示"
                           >
                             <td style={{ padding: '5px 2px', color: '#fc8181', fontWeight: 'bold' }}>#{idx + 1}</td>
                             <td style={{ padding: '5px 2px', color: '#fff' }}>

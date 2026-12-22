@@ -50,7 +50,7 @@ const toInputDate = (d: string) => {
 
 const fromInputDate = (d: string) => d.replace(/-/g, '');
 
-// パラパラ漫画ディスプレイ本体（ドラッグ・ズーム・端クリック・全体/個別切替・カレンダー・詳細パネル）
+// パラパラ漫画ディスプレイ本体（仮想視点回転・ズーム・端クリック・全体/個別切替・カレンダー・詳細パネル）
 const TomatoFlipbookModal = ({
   state,
   identificationData,
@@ -66,16 +66,23 @@ const TomatoFlipbookModal = ({
   const [showCalendar, setShowCalendar] = useState(false);
   const [natSize, setNatSize] = useState<{ w: number; h: number } | null>(null);
 
-  // Googleマップ風のパン・ズーム状態
+  // クリックしながら仮想視点（首振り）を動かす状態
   const [zoom, setZoom] = useState(1);
-  const [pan, setPan] = useState({ x: 0, y: 0 });
-  const dragRef = useRef<{ active: boolean; moved: boolean; startX: number; startY: number; origX: number; origY: number }>({
+  const [viewAngle, setViewAngle] = useState({ yaw: 0, pitch: 0 });
+  const dragRef = useRef<{
+    active: boolean;
+    moved: boolean;
+    startX: number;
+    startY: number;
+    origYaw: number;
+    origPitch: number;
+  }>({
     active: false,
     moved: false,
     startX: 0,
     startY: 0,
-    origX: 0,
-    origY: 0,
+    origYaw: 0,
+    origPitch: 0,
   });
   const viewportRef = useRef<HTMLDivElement>(null);
 
@@ -83,7 +90,7 @@ const TomatoFlipbookModal = ({
     setCurrentIndex(state.initialIndex);
     setViewerMode('single');
     setZoom(1);
-    setPan({ x: 0, y: 0 });
+    setViewAngle({ yaw: 0, pitch: 0 });
     setNatSize(null);
   }, [state]);
 
@@ -110,7 +117,6 @@ const TomatoFlipbookModal = ({
       .map((rec, idx) => ({ rec, idx }))
       .filter((x) => x.rec.date === targetDate);
     if (indices.length === 0) return currentIndex;
-    // 画像中央(0.5付近)に写っているものを正面優先として選ぶ（幅が不明な場合は最初の1枚）
     return indices[0].idx;
   };
 
@@ -118,7 +124,7 @@ const TomatoFlipbookModal = ({
     const idx = findBestIndexForDate(targetDate);
     setCurrentIndex(idx);
     setZoom(1);
-    setPan({ x: 0, y: 0 });
+    setViewAngle({ yaw: 0, pitch: 0 });
     setNatSize(null);
     setShowCalendar(false);
   };
@@ -128,16 +134,35 @@ const TomatoFlipbookModal = ({
     if (nextIdx !== currentIndex) {
       setCurrentIndex(nextIdx);
       setZoom(1);
-      setPan({ x: 0, y: 0 });
+      setViewAngle({ yaw: 0, pitch: 0 });
       setNatSize(null);
     }
   };
 
-  // 個別表示のとき、クリックした実が中央に大きく映るCSS transformを計算
+  // 仮想視点（rotateY / rotateX）＋ 個別ズームの計算（実描画サイズ基準）
   const computedImageStyle = useMemo<React.CSSProperties>(() => {
+    const base: React.CSSProperties = {
+      position: 'relative',
+      width: '100%',
+      height: '100%',
+      display: 'flex',
+      alignItems: 'center',
+      justifyContent: 'center',
+      transformOrigin: 'center center',
+      transformStyle: 'preserve-3d',
+      transition: dragRef.current.active ? 'none' : 'transform 0.12s ease-out',
+    };
+
+    const rotateTransform = `rotateY(${viewAngle.yaw}deg) rotateX(${viewAngle.pitch}deg)`;
+
     if (viewerMode === 'single' && natSize && viewportRef.current) {
-      const vpW = viewportRef.current.clientWidth || 640;
+      const vpW = viewportRef.current.clientWidth || 720;
       const vpH = viewportRef.current.clientHeight || 420;
+      const imgRatio = natSize.w / natSize.h;
+      const vpRatio = vpW / vpH;
+      const renderW = imgRatio > vpRatio ? vpW : vpH * imgRatio;
+      const renderH = imgRatio > vpRatio ? vpW / imgRatio : vpH;
+
       const boxCxPct = currentRecord.cx / natSize.w;
       const boxCyPct = currentRecord.cy / natSize.h;
       const boxWRatio = Math.max(0.05, currentRecord.width / natSize.w);
@@ -145,28 +170,20 @@ const TomatoFlipbookModal = ({
       const baseScale = Math.min(0.62 / boxWRatio, 0.62 / boxHRatio, 6.0);
       const totalScale = Math.max(1.2, baseScale) * zoom;
 
-      const tx = (0.5 - boxCxPct) * vpW * totalScale + pan.x;
-      const ty = (0.5 - boxCyPct) * vpH * totalScale + pan.y;
+      const tx = (0.5 - boxCxPct) * renderW * totalScale;
+      const ty = (0.5 - boxCyPct) * renderH * totalScale;
 
       return {
-        position: 'relative',
-        width: '100%',
-        height: '100%',
-        transformOrigin: 'center center',
-        transform: `translate(${tx}px, ${ty}px) scale(${totalScale})`,
-        transition: dragRef.current.active ? 'none' : 'transform 0.2s ease-out',
+        ...base,
+        transform: `${rotateTransform} translate(${tx}px, ${ty}px) scale(${totalScale})`,
       };
     }
 
     return {
-      position: 'relative',
-      width: '100%',
-      height: '100%',
-      transformOrigin: 'center center',
-      transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
-      transition: dragRef.current.active ? 'none' : 'transform 0.12s ease-out',
+      ...base,
+      transform: `${rotateTransform} scale(${zoom})`,
     };
-  }, [viewerMode, natSize, currentRecord, zoom, pan]);
+  }, [viewerMode, natSize, currentRecord, zoom, viewAngle]);
 
   const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
     e.preventDefault();
@@ -180,8 +197,8 @@ const TomatoFlipbookModal = ({
       moved: false,
       startX: e.clientX,
       startY: e.clientY,
-      origX: pan.x,
-      origY: pan.y,
+      origYaw: viewAngle.yaw,
+      origPitch: viewAngle.pitch,
     };
   };
 
@@ -192,7 +209,12 @@ const TomatoFlipbookModal = ({
     if (Math.hypot(dx, dy) > 4) {
       dragRef.current.moved = true;
     }
-    setPan({ x: dragRef.current.origX + dx, y: dragRef.current.origY + dy });
+
+    // 動いた量に応じて首振り角度を計算（±35度で制限）
+    const sensitivity = 0.15;
+    const nextYaw = Math.max(-35, Math.min(35, dragRef.current.origYaw + dx * sensitivity));
+    const nextPitch = Math.max(-35, Math.min(35, dragRef.current.origPitch - dy * sensitivity));
+    setViewAngle({ yaw: nextYaw, pitch: nextPitch });
   };
 
   const handleMouseUp = (e: React.MouseEvent<HTMLDivElement>) => {
@@ -272,7 +294,7 @@ const TomatoFlipbookModal = ({
                 onClick={() => {
                   setViewerMode('single');
                   setZoom(1);
-                  setPan({ x: 0, y: 0 });
+                  setViewAngle({ yaw: 0, pitch: 0 });
                 }}
                 style={{
                   background: viewerMode === 'single' ? '#16a34a' : '#334155',
@@ -291,7 +313,7 @@ const TomatoFlipbookModal = ({
                 onClick={() => {
                   setViewerMode('group');
                   setZoom(1);
-                  setPan({ x: 0, y: 0 });
+                  setViewAngle({ yaw: 0, pitch: 0 });
                 }}
                 style={{
                   background: viewerMode === 'group' ? '#2563eb' : '#334155',
@@ -405,7 +427,7 @@ const TomatoFlipbookModal = ({
             )}
           </div>
 
-          {/* 画像表示エリア（ドラッグ・ホイールズーム・端クリック移動） */}
+          {/* 画像表示エリア（仮想視点回転・ホイールズーム・端クリック移動） */}
           <div
             ref={viewportRef}
             onWheel={handleWheel}
@@ -421,54 +443,65 @@ const TomatoFlipbookModal = ({
               height: '420px',
               background: '#000',
               overflow: 'hidden',
+              perspective: '900px',
               cursor: dragRef.current.active ? 'grabbing' : 'grab',
               userSelect: 'none',
             }}
           >
             <div style={computedImageStyle}>
-              <img
-                src={currentRecord.imageUrl}
-                alt={currentRecord.filename}
-                draggable={false}
-                onLoad={(e) => {
-                  setNatSize({
-                    w: e.currentTarget.naturalWidth,
-                    h: e.currentTarget.naturalHeight,
-                  });
-                }}
+              {/* 内側 div を「黒帯を除いた画像ピッタリ」のサイズにする */}
+              <div
                 style={{
-                  width: '100%',
-                  height: '100%',
-                  objectFit: 'contain',
-                  display: 'block',
-                  pointerEvents: 'none',
+                  position: 'relative',
+                  display: 'inline-block',
+                  lineHeight: 0,
                 }}
-              />
+              >
+                <img
+                  src={currentRecord.imageUrl}
+                  alt={currentRecord.filename}
+                  draggable={false}
+                  onLoad={(e) => {
+                    setNatSize({
+                      w: e.currentTarget.naturalWidth,
+                      h: e.currentTarget.naturalHeight,
+                    });
+                  }}
+                  style={{
+                    maxWidth: '720px',
+                    maxHeight: '420px',
+                    width: 'auto',
+                    height: 'auto',
+                    display: 'block',
+                    pointerEvents: 'none',
+                  }}
+                />
 
-              {/* 全体モードのとき: クリックした実を赤、他の実を青で囲む */}
-              {viewerMode === 'group' && natSize && (
-                <>
-                  {sameImageRecords.map((rec) => {
-                    const isTarget = rec.seasonId === currentRecord.seasonId;
-                    const color = isTarget ? '#ef4444' : '#3b82f6';
-                    return (
-                      <div
-                        key={rec.globalId}
-                        style={{
-                          position: 'absolute',
-                          left: `${(rec.x1 / natSize.w) * 100}%`,
-                          top: `${(rec.y1 / natSize.h) * 100}%`,
-                          width: `${(rec.width / natSize.w) * 100}%`,
-                          height: `${(rec.height / natSize.h) * 100}%`,
-                          border: `3px solid ${color}`,
-                          boxSizing: 'border-box',
-                          pointerEvents: 'none',
-                        }}
-                      />
-                    );
-                  })}
-                </>
-              )}
+                {/* 全体モードのとき: クリックした実を赤、他の実を青で囲む */}
+                {viewerMode === 'group' && natSize && (
+                  <>
+                    {sameImageRecords.map((rec) => {
+                      const isTarget = rec.seasonId === currentRecord.seasonId;
+                      const color = isTarget ? '#ef4444' : '#3b82f6';
+                      return (
+                        <div
+                          key={rec.globalId}
+                          style={{
+                            position: 'absolute',
+                            left: `${(rec.x1 / natSize.w) * 100}%`,
+                            top: `${(rec.y1 / natSize.h) * 100}%`,
+                            width: `${(rec.width / natSize.w) * 100}%`,
+                            height: `${(rec.height / natSize.h) * 100}%`,
+                            border: `3px solid ${color}`,
+                            boxSizing: 'border-box',
+                            pointerEvents: 'none',
+                          }}
+                        />
+                      );
+                    })}
+                  </>
+                )}
+              </div>
             </div>
 
             {/* 端クリック移動の薄いガイド */}
@@ -703,8 +736,8 @@ const TomatoBoundingBoxes = ({
 
         const labelText =
           box.rawLabel && box.rawLabel !== box.label
-            ? `#${idx + 1} ${box.label}(${box.rawLabel}) ${(box.score * 100).toFixed(1)}%`
-            : `#${idx + 1} ${box.label} ${(box.score * 100).toFixed(1)}%`;
+            ? `#${idx + 1} ${box.label || 'tomato'}(${box.rawLabel}) ${((box.score ?? 1) * 100).toFixed(1)}%`
+            : `#${idx + 1} ${box.label || 'tomato'} ${((box.score ?? 1) * 100).toFixed(1)}%`;
 
         return (
           <group key={idx}>
@@ -1058,7 +1091,6 @@ export function PanoramaView({
       const history = identificationData.recordsBySeasonId[closest.seasonId] || [closest];
       const uniqueDates = Array.from(new Set(history.map((r) => r.date))).sort();
 
-      // 最も古い日時のもの（先頭）を初期表示にする
       setFlipbook({
         seasonId: closest.seasonId,
         history,
@@ -1095,7 +1127,7 @@ export function PanoramaView({
   const filteredDetectionsMap = useMemo(() => {
     const result: Record<string, DetectionBox[]> = {};
     for (const [filename, boxes] of Object.entries(rawDetectionsMap)) {
-      result[filename] = boxes.filter((b) => b.score >= confThreshold);
+      result[filename] = boxes.filter((b) => (b.score ?? 1.0) >= confThreshold);
     }
     return result;
   }, [rawDetectionsMap, confThreshold]);
@@ -1268,13 +1300,13 @@ export function PanoramaView({
                           >
                             <td style={{ padding: '5px 2px', color: '#fc8181', fontWeight: 'bold' }}>#{idx + 1}</td>
                             <td style={{ padding: '5px 2px', color: '#fff' }}>
-                              {box.label}
+                              {box.label || 'tomato'}
                               {box.rawLabel && box.rawLabel !== box.label && (
                                 <span style={{ color: '#90cdf4', fontSize: '10px' }}> ({box.rawLabel})</span>
                               )}
                             </td>
                             <td style={{ padding: '5px 2px', color: '#68d391', fontWeight: 'bold' }}>
-                              {(box.score * 100).toFixed(1)}%
+                              {((box.score ?? 1) * 100).toFixed(1)}%
                             </td>
                             <td style={{ padding: '5px 2px', color: '#cbd5e0' }}>
                               {widthPct}% × {heightPct}%

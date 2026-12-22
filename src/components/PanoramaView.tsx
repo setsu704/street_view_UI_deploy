@@ -50,7 +50,7 @@ const toInputDate = (d: string) => {
 
 const fromInputDate = (d: string) => d.replace(/-/g, '');
 
-// パラパラ漫画ディスプレイ本体（仮想視点回転・ズーム・端クリック・全体/個別切替・カレンダー・詳細パネル）
+// パラパラ漫画ディスプレイ本体（仮想視点回転・ズーム・同一日付内の端クリック移動・全体/個別切替・カレンダー・詳細パネル）
 const TomatoFlipbookModal = ({
   state,
   identificationData,
@@ -85,13 +85,22 @@ const TomatoFlipbookModal = ({
     origPitch: 0,
   });
   const viewportRef = useRef<HTMLDivElement>(null);
+  const imgRef = useRef<HTMLImageElement>(null);
+
+  // キャッシュ済みですでに読込完了している画像でも確実に naturalWidth / naturalHeight を取得する
+  const syncImageSize = () => {
+    const img = imgRef.current;
+    if (img && img.complete && img.naturalWidth > 0) {
+      setNatSize({ w: img.naturalWidth, h: img.naturalHeight });
+    }
+  };
 
   useEffect(() => {
     setCurrentIndex(state.initialIndex);
     setViewerMode('single');
     setZoom(1);
     setViewAngle({ yaw: 0, pitch: 0 });
-    setNatSize(null);
+    requestAnimationFrame(syncImageSize);
   }, [state]);
 
   const currentRecord = state.history[currentIndex] || state.history[0];
@@ -111,6 +120,18 @@ const TomatoFlipbookModal = ({
     );
   }, [identificationData, currentRecord]);
 
+  // 現在の画像と「同じ日付」に属する履歴インデックス一覧
+  const sameDateIndices = useMemo(() => {
+    return state.history
+      .map((rec, idx) => ({ rec, idx }))
+      .filter((x) => x.rec.date === currentDate)
+      .map((x) => x.idx);
+  }, [state.history, currentDate]);
+
+  const posInSameDate = sameDateIndices.indexOf(currentIndex);
+  const canMovePrevInDay = posInSameDate > 0;
+  const canMoveNextInDay = posInSameDate >= 0 && posInSameDate < sameDateIndices.length - 1;
+
   // 指定した日付で「正面に一番近い」インデックスを探す
   const findBestIndexForDate = (targetDate: string) => {
     const indices = state.history
@@ -125,17 +146,20 @@ const TomatoFlipbookModal = ({
     setCurrentIndex(idx);
     setZoom(1);
     setViewAngle({ yaw: 0, pitch: 0 });
-    setNatSize(null);
     setShowCalendar(false);
+    requestAnimationFrame(syncImageSize);
   };
 
+  // 同じ日付の中だけで前後に移動する
   const moveFrame = (delta: number) => {
-    const nextIdx = Math.max(0, Math.min(state.history.length - 1, currentIndex + delta));
+    const nextPos = posInSameDate + delta;
+    if (nextPos < 0 || nextPos >= sameDateIndices.length) return;
+    const nextIdx = sameDateIndices[nextPos];
     if (nextIdx !== currentIndex) {
       setCurrentIndex(nextIdx);
       setZoom(1);
       setViewAngle({ yaw: 0, pitch: 0 });
-      setNatSize(null);
+      requestAnimationFrame(syncImageSize);
     }
   };
 
@@ -222,7 +246,7 @@ const TomatoFlipbookModal = ({
     dragRef.current.active = false;
     if (wasMoved || !viewportRef.current) return;
 
-    // 画面端をクリックしたらその方向の撮影画像へ移動
+    // 画面端をクリックしたら同じ日付内でその方向の撮影画像へ移動
     const rect = viewportRef.current.getBoundingClientRect();
     const relX = (e.clientX - rect.left) / rect.width;
     if (relX < 0.18) {
@@ -427,7 +451,7 @@ const TomatoFlipbookModal = ({
             )}
           </div>
 
-          {/* 画像表示エリア（仮想視点回転・ホイールズーム・端クリック移動） */}
+          {/* 画像表示エリア（仮想視点回転・ホイールズーム・同一日付内の端クリック移動） */}
           <div
             ref={viewportRef}
             onWheel={handleWheel}
@@ -458,6 +482,7 @@ const TomatoFlipbookModal = ({
                 }}
               >
                 <img
+                  ref={imgRef}
                   src={currentRecord.imageUrl}
                   alt={currentRecord.filename}
                   draggable={false}
@@ -504,8 +529,8 @@ const TomatoFlipbookModal = ({
               </div>
             </div>
 
-            {/* 端クリック移動の薄いガイド */}
-            {currentIndex > 0 && (
+            {/* 端クリック移動の薄いガイド（同じ日付内に前/次があるときだけ表示） */}
+            {canMovePrevInDay && (
               <div
                 style={{
                   position: 'absolute',
@@ -520,7 +545,7 @@ const TomatoFlipbookModal = ({
                 ‹
               </div>
             )}
-            {currentIndex < state.history.length - 1 && (
+            {canMoveNextInDay && (
               <div
                 style={{
                   position: 'absolute',
